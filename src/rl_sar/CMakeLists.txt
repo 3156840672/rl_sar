@@ -544,28 +544,34 @@ if(SYSTEM_TYPE STREQUAL "Linux")
     endif()
 endif()
 
-# executable for rl real dog2 (custom quadruped, SocketCAN + serial IMU)
+# executable for rl real dog2 (custom quadruped, ROS2 motors + serial IMU)
 if(SYSTEM_TYPE STREQUAL "Linux")
     set(DOG2_JOYSTICK_SRC library/thirdparty/joystick/joystick.cc)
     add_executable(rl_real_dog2 src/rl_real_dog2.cpp ${DOG2_JOYSTICK_SRC})
+    target_include_directories(rl_real_dog2 PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/library/thirdparty/joystick
+    )
     target_link_libraries(rl_real_dog2
         rl_sdk
         observation_buffer
         ${YAML_CPP_LIBRARIES}
     )
-    target_include_directories(rl_real_dog2 PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/library/thirdparty/joystick
-    )
     if(NOT USE_CMAKE)
         if($ENV{ROS_DISTRO} MATCHES "noetic")
             target_link_libraries(rl_real_dog2 ${catkin_LIBRARIES})
         elseif($ENV{ROS_DISTRO} MATCHES "foxy|humble")
-            ament_target_dependencies(rl_real_dog2
-                rclcpp
-                geometry_msgs
-            )
+            ament_target_dependencies(rl_real_dog2 rclcpp motor_ros)
             install(TARGETS rl_real_dog2 DESTINATION lib/${PROJECT_NAME})
         endif()
+    else()
+        # CMAKE mode: find motor_ros from ros2-ws install
+        find_package(rclcpp REQUIRED)
+        find_package(motor_ros REQUIRED)
+        target_link_libraries(rl_real_dog2
+            ${rclcpp_LIBRARIES}
+            ${motor_ros_LIBRARIES}
+        )
+        ament_target_dependencies(rl_real_dog2 rclcpp motor_ros)
     endif()
 endif()
 

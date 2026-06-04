@@ -5,656 +5,333 @@
 
 #include "rl_real_dog2.hpp"
 
+#include <cmath>
+#include <cstring>
+#include <fstream>
+
 // ============================================================================
-// Constructor
+// DM IMU CRC16 table (CCITT, polynomial 0x1021, init 0xFFFF)
 // ============================================================================
-RL_Real::RL_Real(int argc, char **argv)
-{
-    // ---- parse command-line arguments ----
-    if (argc < 2)
-    {
-        std::cout << LOGGER::ERROR << "Usage: " << argv[0] << " <can_iface> [imu_device]" << std::endl;
-        std::cout << LOGGER::INFO  << "  can_iface   CAN interface name, e.g. can0" << std::endl;
-        std::cout << LOGGER::INFO  << "  imu_device  IMU serial device, default /dev/ttyUSB0" << std::endl;
-        throw std::runtime_error("Invalid arguments");
-    }
-    this->can_ifname_  = argv[1];
-    this->imu_device_  = (argc >= 3) ? argv[2] : "/dev/ttyUSB0";
-    this->imu_baud_    = (argc >= 4) ? std::stoi(argv[3]) : 115200;
-    this->ang_vel_axis = "body";
+static const uint16_t CRC16_TABLE[256] = {
+    0x0000,0x1021,0x2042,0x3063,0x4084,0x50A5,0x60C6,0x70E7,0x8108,0x9129,0xA14A,0xB16B,0xC18C,0xD1AD,0xE1CE,0xF1EF,
+    0x1231,0x0210,0x3273,0x2252,0x52B5,0x4294,0x72F7,0x62D6,0x9339,0x8318,0xB37B,0xA35A,0xD3BD,0xC39C,0xF3FF,0xE3DE,
+    0x2462,0x3443,0x0420,0x1401,0x64E6,0x74C7,0x44A4,0x5485,0xA56A,0xB54B,0x8528,0x9509,0xE5EE,0xF5CF,0xC5AC,0xD58D,
+    0x3653,0x2672,0x1611,0x0630,0x76D7,0x66F6,0x5695,0x46B4,0xB75B,0xA77A,0x9719,0x8738,0xF7DF,0xE7FE,0xD79D,0xC7BC,
+    0x48C4,0x58E5,0x6886,0x78A7,0x0840,0x1861,0x2802,0x3823,0xC9CC,0xD9ED,0xE98E,0xF9AF,0x8948,0x9969,0xA90A,0xB92B,
+    0x5AF5,0x4AD4,0x7AB7,0x6A96,0x1A71,0x0A50,0x3A33,0x2A12,0xDBFD,0xCBDC,0xFBBF,0xEB9E,0x9B79,0x8B58,0xBB3B,0xAB1A,
+    0x6CA6,0x7C87,0x4CE4,0x5CC5,0x2C22,0x3C03,0x0C60,0x1C41,0xEDAE,0xFD8F,0xCDEC,0xDDCD,0xAD2A,0xBD0B,0x8D68,0x9D49,
+    0x7E97,0x6EB6,0x5ED5,0x4EF4,0x3E13,0x2E32,0x1E51,0x0E70,0xFF9F,0xEFBE,0xDFDD,0xCFFC,0xBF1B,0xAF3A,0x9F59,0x8F78,
+    0x9188,0x81A9,0xB1CA,0xA1EB,0xD10C,0xC12D,0xF14E,0xE16F,0x1080,0x00A1,0x30C2,0x20E3,0x5004,0x4025,0x7046,0x6067,
+    0x83B9,0x9398,0xA3FB,0xB3DA,0xC33D,0xD31C,0xE37F,0xF35E,0x02B1,0x1290,0x22F3,0x32D2,0x4235,0x5214,0x6277,0x7256,
+    0xB5EA,0xA5CB,0x95A8,0x8589,0xF56E,0xE54F,0xD52C,0xC50D,0x34E2,0x24C3,0x14A0,0x0481,0x7466,0x6447,0x5424,0x4405,
+    0xA7DB,0xB7FA,0x8799,0x97B8,0xE75F,0xF77E,0xC71D,0xD73C,0x26D3,0x36F2,0x0691,0x16B0,0x6657,0x7676,0x4615,0x5634,
+    0xD94C,0xC96D,0xF90E,0xE92F,0x99C8,0x89E9,0xB98A,0xA9AB,0x5844,0x4865,0x7806,0x6827,0x18C0,0x08E1,0x3882,0x28A3,
+    0xCB7D,0xDB5C,0xEB3F,0xFB1E,0x8BF9,0x9BD8,0xABBB,0xBB9A,0x4A75,0x5A54,0x6A37,0x7A16,0x0AF1,0x1AD0,0x2AB3,0x3A92,
+    0xFD2E,0xED0F,0xDD6C,0xCD4D,0xBDAA,0xAD8B,0x9DE8,0x8DC9,0x7C26,0x6C07,0x5C64,0x4C45,0x3CA2,0x2C83,0x1CE0,0x0CC1,
+    0xEF1F,0xFF3E,0xCF5D,0xDF7C,0xAF9B,0xBFBA,0x8FD9,0x9FF8,0x6E17,0x7E36,0x4E55,0x5E74,0x2E93,0x3EB2,0x0ED1,0x1EF0
+};
 
-    // ---- robot identity ----
-    this->robot_name = "dog2";
-    this->ReadYaml(this->robot_name, "base.yaml");
+static uint16_t dm_crc16(const uint8_t *data, size_t len) {
+    uint16_t crc=0xFFFF;
+    for(size_t i=0;i<len;i++){uint8_t idx=((crc>>8)^data[i])&0xFF;crc=((crc<<1)^CRC16_TABLE[idx])&0xFFFF;}
+    return crc;
+}
 
-    // ---- auto-load FSM by robot_name ----
-    if (FSMManager::GetInstance().IsTypeSupported(this->robot_name))
-    {
-        auto fsm_ptr = FSMManager::GetInstance().CreateFSM(this->robot_name, this);
-        if (fsm_ptr) this->fsm = *fsm_ptr;
-    }
-    else
-    {
-        std::cout << LOGGER::ERROR << "[FSM] No FSM registered for robot: " << this->robot_name << std::endl;
-    }
-
-#if defined(USE_ROS1) && defined(USE_ROS)
-    ros::NodeHandle nh;
-    this->cmd_vel_subscriber_ = nh.subscribe<geometry_msgs::Twist>(
-        "/cmd_vel", 10, &RL_Real::CmdvelCallback, this);
-#elif defined(USE_ROS2) && defined(USE_ROS)
-    this->ros2_node_ = std::make_shared<rclcpp::Node>("rl_real_dog2");
-    this->cmd_vel_subscriber_ = this->ros2_node_->create_subscription<geometry_msgs::msg::Twist>(
-        "/cmd_vel", rclcpp::SystemDefaultsQoS(),
-        [this](const geometry_msgs::msg::Twist::SharedPtr msg) { this->CmdvelCallback(msg); });
-#endif
-
-    // ---- init CAN ----
-    if (!this->CanInit(this->can_ifname_))
-    {
-        throw std::runtime_error("Failed to initialize CAN interface: " + this->can_ifname_);
-    }
-
-    // ---- init IMU serial ----
-    if (!this->IMUInit(this->imu_device_, this->imu_baud_))
-    {
-        std::cout << LOGGER::WARNING << "IMU serial init failed on " << this->imu_device_
-                  << ". Using zero IMU data." << std::endl;
-    }
-
-    // ---- init joystick ----
-    this->SetupJoystick("/dev/input/js0", 16);
-
-    // ---- init RL ----
-    this->InitJointNum(this->params.Get<int>("num_of_dofs"));
-    this->InitOutputs();
-    this->InitControl();
-
-    // ---- start loops ----
-    this->loop_keyboard = std::make_shared<LoopFunc>(
-        "loop_keyboard", 0.05, std::bind(&RL_Real::KeyboardInterface, this));
-    this->loop_control  = std::make_shared<LoopFunc>(
-        "loop_control",  this->params.Get<float>("dt"),
-        std::bind(&RL_Real::RobotControl, this));
-    this->loop_rl       = std::make_shared<LoopFunc>(
-        "loop_rl",       this->params.Get<float>("dt") * this->params.Get<int>("decimation"),
-        std::bind(&RL_Real::RunModel, this));
-    this->loop_imu      = std::make_shared<LoopFunc>(
-        "loop_imu",      0.005,   // 200 Hz IMU poll
-        std::bind(&RL_Real::ReadIMUSerial, this));
-
-    this->loop_keyboard->start();
-    this->loop_control->start();
-    this->loop_rl->start();
-    this->loop_imu->start();
-
-#ifdef PLOT
-    this->plot_t_ = std::vector<int>(this->plot_size_, 0);
-    this->plot_real_joint_pos_.resize(this->params.Get<int>("num_of_dofs"));
-    this->plot_target_joint_pos_.resize(this->params.Get<int>("num_of_dofs"));
-    for (auto &v : this->plot_real_joint_pos_)  v = std::vector<float>(this->plot_size_, 0);
-    for (auto &v : this->plot_target_joint_pos_) v = std::vector<float>(this->plot_size_, 0);
-    this->loop_plot = std::make_shared<LoopFunc>(
-        "loop_plot", 0.002, std::bind(&RL_Real::Plot, this));
-    this->loop_plot->start();
-#endif
-
-#ifdef CSV_LOGGER
-    this->CSVInit(this->robot_name);
-#endif
-
-    std::cout << LOGGER::INFO << "RL_Real dog2 initialized. CAN: " << this->can_ifname_
-              << ", IMU: " << this->imu_device_ << std::endl;
+static void euler_to_quat(float roll,float pitch,float yaw,float &qw,float &qx,float &qy,float &qz){
+    float cy=cos(yaw*0.5f),sy=sin(yaw*0.5f),cp=cos(pitch*0.5f),sp=sin(pitch*0.5f),cr=cos(roll*0.5f),sr=sin(roll*0.5f);
+    qw=cr*cp*cy+sr*sp*sy;qx=sr*cp*cy-cr*sp*sy;qy=cr*sp*cy+sr*cp*sy;qz=cr*cp*sy-sr*sp*cy;
 }
 
 // ============================================================================
-// Destructor
+// Constructor / Destructor
 // ============================================================================
-RL_Real::~RL_Real()
+RL_Real::RL_Real()
 {
-    this->loop_keyboard->shutdown();
-    this->loop_control->shutdown();
-    this->loop_rl->shutdown();
-    this->loop_imu->shutdown();
-#ifdef PLOT
-    this->loop_plot->shutdown();
-#endif
-    if (this->can_socket_ >= 0) close(this->can_socket_);
-    if (this->imu_fd_ >= 0)     close(this->imu_fd_);
-    std::cout << LOGGER::INFO << "RL_Real dog2 exit" << std::endl;
+    this->robot_name="dog2";
+    this->ang_vel_axis="body";
+    this->imu_device_="/dev/ttyACM0";
+    this->imu_baud_=921600;
+    this->imu_fd_=-1;
+    this->imu_rpy_={0,0,0};this->imu_quat_={1,0,0,0};this->imu_gyro_={0,0,0};this->imu_acc_={0,0,0};
+    this->imu_buf_.reserve(4096);
+    this->ReadYaml(this->robot_name,"base.yaml");
+    int n=this->params.Get<int>("num_of_dofs");
+    this->motor_pos_.resize(n,0);this->motor_vel_.resize(n,0);this->motor_tau_.resize(n,0);
+
+    if(FSMManager::GetInstance().IsTypeSupported(this->robot_name)){
+        auto p=FSMManager::GetInstance().CreateFSM(this->robot_name,this);
+        if(p)this->fsm=*p;
+    }else{std::cout<<LOGGER::ERROR<<"[FSM] No FSM for "<<this->robot_name<<std::endl;}
+
+    // Init IMU serial (non-fatal if fails)
+    if(!this->IMUInit(this->imu_device_,this->imu_baud_))
+        std::cout<<LOGGER::WARNING<<"IMU not available on "<<this->imu_device_<<std::endl;
+
+    this->InitJointNum(n);this->InitOutputs();this->InitControl();
+    this->loop_keyboard=std::make_shared<LoopFunc>("loop_keyboard",0.05,std::bind(&RL_Real::KeyboardInterface,this));
+    this->loop_control=std::make_shared<LoopFunc>("loop_control",this->params.Get<float>("dt"),std::bind(&RL_Real::RobotControl,this));
+    this->loop_rl=std::make_shared<LoopFunc>("loop_rl",this->params.Get<float>("dt")*this->params.Get<int>("decimation"),std::bind(&RL_Real::RunModel,this));
+    if(this->imu_fd_>=0)this->loop_imu=std::make_shared<LoopFunc>("loop_imu",0.005,std::bind(&RL_Real::ReadIMUSerial,this));
+    this->loop_keyboard->start();this->loop_control->start();this->loop_rl->start();
+    if(this->imu_fd_>=0)this->loop_imu->start();
+    std::cout<<LOGGER::INFO<<"rl_real_dog2 init OK (ROS2 motors + serial IMU)"<<std::endl;
 }
 
-// ============================================================================
-// CAN Communication
-// ============================================================================
-
-bool RL_Real::CanInit(const std::string &ifname)
-{
-    // Create raw CAN socket
-    int sock = socket(PF_CAN, SOCK_RAW, CAN_RAW);
-    if (sock < 0)
-    {
-        std::cout << LOGGER::ERROR << "socket(PF_CAN) failed: " << std::strerror(errno) << std::endl;
-        return false;
-    }
-
-    // Get interface index
-    struct ifreq ifr;
-    std::strncpy(ifr.ifr_name, ifname.c_str(), IFNAMSIZ - 1);
-    if (ioctl(sock, SIOCGIFINDEX, &ifr) < 0)
-    {
-        std::cout << LOGGER::ERROR << "ioctl(SIOCGIFINDEX) failed for " << ifname
-                  << ": " << std::strerror(errno) << std::endl;
-        close(sock);
-        return false;
-    }
-
-    // Bind
-    struct sockaddr_can addr;
-    std::memset(&addr, 0, sizeof(addr));
-    addr.can_family  = AF_CAN;
-    addr.can_ifindex = ifr.ifr_ifindex;
-    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0)
-    {
-        std::cout << LOGGER::ERROR << "bind() failed: " << std::strerror(errno) << std::endl;
-        close(sock);
-        return false;
-    }
-
-    // Set non-blocking so RecvMotorState doesn't stall
-    int flags = fcntl(sock, F_GETFL, 0);
-    fcntl(sock, F_SETFL, flags | O_NONBLOCK);
-
-    this->can_socket_ = sock;
-
-    // Allocate motor data buffers
-    int n = this->params.Get<int>("num_of_dofs");
-    this->can_motor_q_.resize(n, 0.0f);
-    this->can_motor_dq_.resize(n, 0.0f);
-    this->can_motor_tau_.resize(n, 0.0f);
-
-    // IMU CAN buffers (fallback)
-    this->can_imu_quat_ = {1.0f, 0.0f, 0.0f, 0.0f};
-    this->can_imu_gyro_ = {0.0f, 0.0f, 0.0f};
-    this->can_imu_acc_  = {0.0f, 0.0f, 0.0f};
-
-    std::cout << LOGGER::SUCCESS << "CAN interface " << ifname << " initialized." << std::endl;
-    return true;
-}
-
-void RL_Real::SendMotorCmd(int motor_index, float q, float dq, float kp, float kd, float tau)
-{
-    // ================================================================
-    //  TODO: Fill in your CAN protocol here.
-    //
-    //  Example (pseudocode, adjust to your actual protocol):
-    //
-    //    struct can_frame frame;
-    //    frame.can_id = motor_can_ids[motor_index];   // e.g. 0x200 + motor_index
-    //    frame.can_dlc = 8;
-    //
-    //    int16_t pos_int = static_cast<int16_t>(q  * pos_scale);  // rad → encoder counts
-    //    int16_t vel_int = static_cast<int16_t>(dq * vel_scale);
-    //    int16_t kp_int  = static_cast<int16_t>(kp * kp_scale);
-    //    int16_t kd_int  = static_cast<int16_t>(kd * kd_scale);
-    //
-    //    // Big-endian packing
-    //    frame.data[0] = (pos_int >> 8) & 0xFF;
-    //    frame.data[1] =  pos_int       & 0xFF;
-    //    frame.data[2] = (vel_int >> 8) & 0xFF;
-    //    frame.data[3] =  vel_int       & 0xFF;
-    //    frame.data[4] = (kp_int  >> 8) & 0xFF;
-    //    frame.data[5] =  kp_int        & 0xFF;
-    //    frame.data[6] = (kd_int  >> 8) & 0xFF;
-    //    frame.data[7] =  kd_int        & 0xFF;
-    //
-    //    if (write(this->can_socket_, &frame, sizeof(frame)) != sizeof(frame))
-    //        std::cout << LOGGER::ERROR << "CAN write failed" << std::endl;
-    //
-    // ================================================================
-    (void)motor_index; (void)q; (void)dq; (void)kp; (void)kd; (void)tau;
-}
-
-void RL_Real::RecvMotorState()
-{
-    // ================================================================
-    //  TODO: Fill in your CAN protocol here.
-    //
-    //  Read all available CAN frames (non-blocking) and parse motor
-    //  state data: position [rad], velocity [rad/s], torque [Nm].
-    //
-    //  Update: can_motor_q_[motor_index], can_motor_dq_[motor_index],
-    //          can_motor_tau_[motor_index]
-    //
-    //  Example:
-    //
-    //    struct can_frame frame;
-    //    while (read(this->can_socket_, &frame, sizeof(frame)) == sizeof(frame))
-    //    {
-    //        int motor_index = frame.can_id - 0x300;  // adjust to your ID scheme
-    //        if (motor_index < 0 || motor_index >= num_dofs) continue;
-    //
-    //        int16_t pos = (frame.data[0] << 8) | frame.data[1];
-    //        int16_t vel = (frame.data[2] << 8) | frame.data[3];
-    //        int16_t tau_raw = (frame.data[4] << 8) | frame.data[5];
-    //
-    //        can_motor_q_[motor_index]   = pos * pos_to_rad;
-    //        can_motor_dq_[motor_index]  = vel * vel_to_rad_s;
-    //        can_motor_tau_[motor_index] = tau_raw * tau_scale;
-    //    }
-    //
-    // ================================================================
-}
-
-void RL_Real::RecvIMUFromCAN()
-{
-    // Optional: parse IMU data from CAN frames if your IMU is on the CAN bus.
-    // Update: can_imu_quat_, can_imu_gyro_, can_imu_acc_
+RL_Real::~RL_Real(){
+    this->loop_keyboard->shutdown();this->loop_control->shutdown();this->loop_rl->shutdown();
+    if(this->imu_fd_>=0){this->loop_imu->shutdown();close(this->imu_fd_);}
+    std::cout<<LOGGER::INFO<<"rl_real_dog2 exit"<<std::endl;
 }
 
 // ============================================================================
-// IMU (USB Serial)
+// ROS2 Motor Callback
 // ============================================================================
-
-bool RL_Real::IMUInit(const std::string &device, int baud)
-{
-    this->imu_fd_ = open(device.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
-    if (this->imu_fd_ < 0)
-    {
-        std::cout << LOGGER::WARNING << "Cannot open IMU device " << device
-                  << ": " << std::strerror(errno) << std::endl;
-        return false;
-    }
-
-    struct termios tty;
-    std::memset(&tty, 0, sizeof(tty));
-    if (tcgetattr(this->imu_fd_, &tty) != 0)
-    {
-        std::cout << LOGGER::ERROR << "tcgetattr failed: " << std::strerror(errno) << std::endl;
-        close(this->imu_fd_); this->imu_fd_ = -1;
-        return false;
-    }
-
-    // Set baud rate
-    speed_t speed;
-    switch (baud)
-    {
-        case 9600:    speed = B9600;    break;
-        case 19200:   speed = B19200;   break;
-        case 38400:   speed = B38400;   break;
-        case 57600:   speed = B57600;   break;
-        case 115200:  speed = B115200;  break;
-        case 230400:  speed = B230400;  break;
-        case 460800:  speed = B460800;  break;
-        case 921600:  speed = B921600;  break;
-        default:
-            std::cout << LOGGER::ERROR << "Unsupported baud rate: " << baud << std::endl;
-            close(this->imu_fd_); this->imu_fd_ = -1;
-            return false;
-    }
-    cfsetospeed(&tty, speed);
-    cfsetispeed(&tty, speed);
-
-    // 8N1, no flow control
-    tty.c_cflag &= ~PARENB;
-    tty.c_cflag &= ~CSTOPB;
-    tty.c_cflag &= ~CSIZE;
-    tty.c_cflag |=  CS8;
-    tty.c_cflag &= ~CRTSCTS;
-    tty.c_cflag |=  CREAD | CLOCAL;
-
-    tty.c_lflag &= ~(ICANON | ECHO | ECHOE | ISIG);
-    tty.c_iflag &= ~(IXON | IXOFF | IXANY | ICRNL | INLCR);
-    tty.c_oflag &= ~OPOST;
-
-    // Read timeout: 0.1 s
-    tty.c_cc[VMIN]  = 0;
-    tty.c_cc[VTIME] = 1;
-
-    tcsetattr(this->imu_fd_, TCSANOW, &tty);
-
-    // Initialize IMU buffers
-    this->imu_quat_ = {1.0f, 0.0f, 0.0f, 0.0f};
-    this->imu_gyro_ = {0.0f, 0.0f, 0.0f};
-    this->imu_acc_  = {0.0f, 0.0f, 0.0f};
-
-    std::cout << LOGGER::SUCCESS << "IMU serial " << device << " @ " << baud << " baud" << std::endl;
-    return true;
-}
-
-void RL_Real::ReadIMUSerial()
-{
-    if (this->imu_fd_ < 0) return;
-
-    // ================================================================
-    //  TODO: Fill in your IMU serial protocol here.
-    //
-    //  Read raw bytes from imu_fd_ and parse into quaternion [w,x,y,z],
-    //  gyroscope [gx,gy,gz], and accelerometer [ax,ay,az].
-    //
-    //  Update: imu_quat_, imu_gyro_, imu_acc_  (protected by imu_mutex_)
-    //
-    //  Example for a simple binary protocol:
-    //
-    //    uint8_t buf[64];
-    //    int n = read(this->imu_fd_, buf, sizeof(buf));
-    //    if (n < 0) return;
-    //    // Parse buf... fill imu_quat_, imu_gyro_, imu_acc_
-    //
-    // ================================================================
-}
-
-// ============================================================================
-// Joystick
-// ============================================================================
-
-void RL_Real::SetupJoystick(const std::string &device, int bits)
-{
-    this->sys_js_ = std::make_unique<Joystick>(device);
-    if (!this->sys_js_->isFound())
-    {
-        std::cout << LOGGER::WARNING << "Joystick not found at " << device
-                  << ". Keyboard-only mode." << std::endl;
-        return;
-    }
-    this->sys_js_max_value_ = (1 << (bits - 1));
-    std::cout << LOGGER::SUCCESS << "Joystick found at " << device << std::endl;
-}
-
-void RL_Real::GetJoystick()
-{
-    if (!this->sys_js_) return;
-
-    // Clear edge-triggered flags from last poll
-    for (int i = 0; i < 20; ++i)
-    {
-        this->sys_js_button_[i].on_press   = false;
-        this->sys_js_button_[i].on_release = false;
-    }
-
-    while (this->sys_js_->sample(&this->sys_js_event_))
-    {
-        if (this->sys_js_event_.isButton())
-        {
-            int num = this->sys_js_event_.number;
-            if (num < 20)
-                this->sys_js_button_[num].update(this->sys_js_event_.value);
-        }
-        else if (this->sys_js_event_.isAxis())
-        {
-            int num = this->sys_js_event_.number;
-            if (num >= 10) continue;
-            double norm = double(this->sys_js_event_.value) / this->sys_js_max_value_;
-            if (std::abs(norm) < this->axis_deadzone_)
-                this->sys_js_axis_[num] = 0;
-            else
-                this->sys_js_axis_[num] = this->sys_js_event_.value;
-        }
-    }
-
-    // --- Button → Gamepad mapping ---
-    // Standard Xbox-style mapping. Adjust button indices if your controller differs.
-    if (this->sys_js_button_[0].on_press)  this->control.SetGamepad(Input::Gamepad::A);
-    if (this->sys_js_button_[1].on_press)  this->control.SetGamepad(Input::Gamepad::B);
-    if (this->sys_js_button_[2].on_press)  this->control.SetGamepad(Input::Gamepad::X);
-    if (this->sys_js_button_[3].on_press)  this->control.SetGamepad(Input::Gamepad::Y);
-    if (this->sys_js_button_[4].on_press)  this->control.SetGamepad(Input::Gamepad::LB);
-    if (this->sys_js_button_[5].on_press)  this->control.SetGamepad(Input::Gamepad::RB);
-    if (this->sys_js_button_[9].on_press)  this->control.SetGamepad(Input::Gamepad::LStick);
-    if (this->sys_js_button_[10].on_press) this->control.SetGamepad(Input::Gamepad::RStick);
-
-    // D-Pad (mapped to axis 6=horizontal, 7=vertical on many controllers)
-    if (this->sys_js_axis_[7] < 0) this->control.SetGamepad(Input::Gamepad::DPadUp);
-    if (this->sys_js_axis_[7] > 0) this->control.SetGamepad(Input::Gamepad::DPadDown);
-    if (this->sys_js_axis_[6] > 0) this->control.SetGamepad(Input::Gamepad::DPadLeft);
-    if (this->sys_js_axis_[6] < 0) this->control.SetGamepad(Input::Gamepad::DPadRight);
-
-    // --- Combination buttons ---
-    if (this->sys_js_button_[4].pressed && this->sys_js_button_[0].on_press)  this->control.SetGamepad(Input::Gamepad::LB_A);
-    if (this->sys_js_button_[4].pressed && this->sys_js_button_[1].on_press)  this->control.SetGamepad(Input::Gamepad::LB_B);
-    if (this->sys_js_button_[4].pressed && this->sys_js_button_[2].on_press)  this->control.SetGamepad(Input::Gamepad::LB_X);
-    if (this->sys_js_button_[4].pressed && this->sys_js_button_[3].on_press)  this->control.SetGamepad(Input::Gamepad::LB_Y);
-    if (this->sys_js_button_[5].pressed && this->sys_js_button_[0].on_press)  this->control.SetGamepad(Input::Gamepad::RB_A);
-    if (this->sys_js_button_[5].pressed && this->sys_js_button_[1].on_press)  this->control.SetGamepad(Input::Gamepad::RB_B);
-    if (this->sys_js_button_[5].pressed && this->sys_js_button_[2].on_press)  this->control.SetGamepad(Input::Gamepad::RB_X);
-    if (this->sys_js_button_[5].pressed && this->sys_js_button_[3].on_press)  this->control.SetGamepad(Input::Gamepad::RB_Y);
-    if (this->sys_js_button_[4].pressed && this->sys_js_button_[5].on_press)  this->control.SetGamepad(Input::Gamepad::LB_RB);
-
-    // --- Axis → velocity command ---
-    float ly = -float(this->sys_js_axis_[1]) / float(this->sys_js_max_value_);   // left stick Y → forward
-    float lx = -float(this->sys_js_axis_[0]) / float(this->sys_js_max_value_);   // left stick X → lateral
-    float rx = -float(this->sys_js_axis_[3]) / float(this->sys_js_max_value_);   // right stick X → yaw
-
-    // Deadzone check
-    bool active = (std::abs(ly) > this->axis_deadzone_ ||
-                   std::abs(lx) > this->axis_deadzone_ ||
-                   std::abs(rx) > this->axis_deadzone_);
-
-    if (active)
-    {
-        this->control.x   = ly;
-        this->control.y   = lx;
-        this->control.yaw = rx;
-        this->sys_js_active_ = true;
-    }
-    else if (this->sys_js_active_)
-    {
-        this->control.x   = 0.0f;
-        this->control.y   = 0.0f;
-        this->control.yaw = 0.0f;
-        this->sys_js_active_ = false;
+void RL_Real::MotorStateCallback(const motor_ros::msg::State::SharedPtr msg){
+    std::lock_guard<std::mutex> lock(this->motor_mutex_);
+    int n=std::min((int)msg->pos.size(),this->params.Get<int>("num_of_dofs"));
+    for(int i=0;i<n;i++){
+        this->motor_pos_[i]=msg->pos[i];
+        this->motor_vel_[i]=msg->vel[i];
+        this->motor_tau_[i]=msg->tau[i];
     }
 }
 
 // ============================================================================
 // RL Interface
 // ============================================================================
-
-void RL_Real::GetState(RobotState<float> *state)
-{
-    // ---- Joystick ----
+void RL_Real::GetState(RobotState<float>*state){
     this->GetJoystick();
-
-    // ---- Read motors from CAN ----
-    this->RecvMotorState();
-    auto jm = this->params.Get<std::vector<int>>("joint_mapping");
-    int n   = this->params.Get<int>("num_of_dofs");
-    for (int i = 0; i < n; ++i)
     {
-        state->motor_state.q[i]       = this->can_motor_q_[i];
-        state->motor_state.dq[i]      = this->can_motor_dq_[i];
-        state->motor_state.tau_est[i] = this->can_motor_tau_[i];
+        std::lock_guard<std::mutex> lock(this->motor_mutex_);
+        int n=this->params.Get<int>("num_of_dofs");
+        for(int i=0;i<n;++i){
+            state->motor_state.q[i]=this->motor_pos_[i];
+            state->motor_state.dq[i]=this->motor_vel_[i];
+            state->motor_state.tau_est[i]=this->motor_tau_[i];
+        }
     }
-
-    // ---- Read IMU ----
     {
         std::lock_guard<std::mutex> lock(this->imu_mutex_);
-        state->imu.quaternion[0] = this->imu_quat_[0];  // w
-        state->imu.quaternion[1] = this->imu_quat_[1];  // x
-        state->imu.quaternion[2] = this->imu_quat_[2];  // y
-        state->imu.quaternion[3] = this->imu_quat_[3];  // z
-        for (int i = 0; i < 3; ++i)
-        {
-            state->imu.gyroscope[i]     = this->imu_gyro_[i];
-            state->imu.accelerometer[i] = this->imu_acc_[i];
+        state->imu.quaternion[0]=this->imu_quat_[0];
+        state->imu.quaternion[1]=this->imu_quat_[1];
+        state->imu.quaternion[2]=this->imu_quat_[2];
+        state->imu.quaternion[3]=this->imu_quat_[3];
+        for(int i=0;i<3;++i){
+            state->imu.gyroscope[i]=this->imu_gyro_[i];
+            state->imu.accelerometer[i]=this->imu_acc_[i];
         }
     }
 }
 
-void RL_Real::SetCommand(const RobotCommand<float> *command)
-{
-    int n = this->params.Get<int>("num_of_dofs");
-    for (int i = 0; i < n; ++i)
-    {
-        this->SendMotorCmd(
-            i,
-            command->motor_command.q[i],
-            command->motor_command.dq[i],
-            command->motor_command.kp[i],
-            command->motor_command.kd[i],
-            command->motor_command.tau[i]
-        );
+void RL_Real::SetCommand(const RobotCommand<float>*command){
+    if(!this->motor_cmd_pub_)return;  // not initialized yet
+    auto msg=motor_ros::msg::Command();
+    int n=this->params.Get<int>("num_of_dofs");
+    for(int i=0;i<n;++i){
+        msg.pos.push_back(command->motor_command.q[i]);
+        msg.vel.push_back(command->motor_command.dq[i]);
+        msg.tau.push_back(command->motor_command.tau[i]);
+        msg.kp.push_back(command->motor_command.kp[i]);
+        msg.kd.push_back(command->motor_command.kd[i]);
     }
+    this->motor_cmd_pub_->publish(msg);
 }
 
-std::vector<float> RL_Real::Forward()
-{
-    std::unique_lock<std::mutex> lock(this->model_mutex, std::try_to_lock);
-    if (!lock.owns_lock())
-    {
-        std::cout << LOGGER::WARNING << "Model busy, using previous actions" << std::endl;
-        return this->obs.actions;
-    }
-
-    std::vector<float> clamped_obs = this->ComputeObservation();
+std::vector<float> RL_Real::Forward(){
+    std::unique_lock<std::mutex> lock(this->model_mutex,std::try_to_lock);
+    if(!lock.owns_lock()){return this->obs.actions;}
+    std::vector<float> obs=this->ComputeObservation();
     std::vector<float> actions;
-
-    if (!this->params.Get<std::vector<int>>("observations_history").empty())
-    {
-        this->history_obs_buf.insert(clamped_obs);
-        this->history_obs = this->history_obs_buf.get_obs_vec(
-            this->params.Get<std::vector<int>>("observations_history"));
-        actions = this->model->forward({this->history_obs});
-    }
-    else
-    {
-        actions = this->model->forward({clamped_obs});
-    }
-
-    auto lower = this->params.Get<std::vector<float>>("clip_actions_lower");
-    auto upper = this->params.Get<std::vector<float>>("clip_actions_upper");
-    if (!lower.empty() && !upper.empty())
-        return clamp(actions, lower, upper);
-
-    return actions;
+    if(!this->params.Get<std::vector<int>>("observations_history").empty()){
+        this->history_obs_buf.insert(obs);
+        this->history_obs=this->history_obs_buf.get_obs_vec(this->params.Get<std::vector<int>>("observations_history"));
+        actions=this->model->forward({this->history_obs});
+    }else{actions=this->model->forward({obs});}
+    auto lo=this->params.Get<std::vector<float>>("clip_actions_lower");
+    auto hi=this->params.Get<std::vector<float>>("clip_actions_upper");
+    return (!lo.empty()&&!hi.empty())?clamp(actions,lo,hi):actions;
 }
 
-void RL_Real::RunModel()
-{
-    if (!this->rl_init_done) return;
-
-    this->motiontime += 1;
-    this->episode_length_buf += 1;
-
-    this->obs.ang_vel    = this->robot_state.imu.gyroscope;
-    this->obs.commands   = {this->control.x, this->control.y, this->control.yaw};
-
-#if defined(USE_ROS1) && defined(USE_ROS)
-    if (this->control.navigation_mode)
-        this->obs.commands = {(float)this->cmd_vel_.linear.x,
-                              (float)this->cmd_vel_.linear.y,
-                              (float)this->cmd_vel_.angular.z};
-#elif defined(USE_ROS2) && defined(USE_ROS)
-    if (this->control.navigation_mode)
-        this->obs.commands = {(float)this->cmd_vel_.linear.x,
-                              (float)this->cmd_vel_.linear.y,
-                              (float)this->cmd_vel_.angular.z};
-#endif
-
-    this->obs.base_quat = this->robot_state.imu.quaternion;
-    this->obs.dof_pos   = this->robot_state.motor_state.q;
-    this->obs.dof_vel   = this->robot_state.motor_state.dq;
-
-    this->obs.actions = this->Forward();
-    this->ComputeOutput(this->obs.actions,
-                        this->output_dof_pos,
-                        this->output_dof_vel,
-                        this->output_dof_tau);
-
-    if (!this->output_dof_pos.empty()) this->output_dof_pos_queue.push(this->output_dof_pos);
-    if (!this->output_dof_vel.empty()) this->output_dof_vel_queue.push(this->output_dof_vel);
-    if (!this->output_dof_tau.empty()) this->output_dof_tau_queue.push(this->output_dof_tau);
-
+void RL_Real::RunModel(){
+    if(!this->rl_init_done)return;
+    this->motiontime++;this->episode_length_buf++;
+    this->obs.ang_vel=this->robot_state.imu.gyroscope;
+    this->obs.commands={this->control.x,this->control.y,this->control.yaw};
+    this->obs.base_quat=this->robot_state.imu.quaternion;
+    this->obs.dof_pos=this->robot_state.motor_state.q;
+    this->obs.dof_vel=this->robot_state.motor_state.dq;
+    this->obs.actions=this->Forward();
+    this->ComputeOutput(this->obs.actions,this->output_dof_pos,this->output_dof_vel,this->output_dof_tau);
+    if(!this->output_dof_pos.empty())this->output_dof_pos_queue.push(this->output_dof_pos);
+    if(!this->output_dof_vel.empty())this->output_dof_vel_queue.push(this->output_dof_vel);
+    if(!this->output_dof_tau.empty())this->output_dof_tau_queue.push(this->output_dof_tau);
 #ifdef CSV_LOGGER
-    std::vector<float> tau_est = this->robot_state.motor_state.tau_est;
-    this->CSVLogger(this->output_dof_tau, tau_est, this->obs.dof_pos, this->output_dof_pos, this->obs.dof_vel);
+    this->CSVLogger(this->output_dof_tau,this->robot_state.motor_state.tau_est,this->obs.dof_pos,this->output_dof_pos,this->obs.dof_vel);
+    this->CSVLoggerObs();
 #endif
 }
 
-void RL_Real::RobotControl()
-{
+void RL_Real::RobotControl(){
     this->GetState(&this->robot_state);
-    this->StateController(&this->robot_state, &this->robot_command);
+    this->StateController(&this->robot_state,&this->robot_command);
     this->control.ClearInput();
     this->SetCommand(&this->robot_command);
 }
 
 // ============================================================================
-// Optional: Plot
+// IMU (DM-IMU-L1, USB serial, 921600 bps)
 // ============================================================================
-#ifdef PLOT
-void RL_Real::Plot()
-{
-    this->plot_t_.erase(this->plot_t_.begin());
-    this->plot_t_.push_back(this->motiontime);
-    plt::cla();
-    plt::clf();
-    int n = this->params.Get<int>("num_of_dofs");
-    for (int i = 0; i < n; ++i)
-    {
-        this->plot_real_joint_pos_[i].erase(this->plot_real_joint_pos_[i].begin());
-        this->plot_target_joint_pos_[i].erase(this->plot_target_joint_pos_[i].begin());
-        this->plot_real_joint_pos_[i].push_back(this->robot_state.motor_state.q[i]);
-        this->plot_target_joint_pos_[i].push_back(this->robot_command.motor_command.q[i]);
-        plt::subplot(n, 1, i + 1);
-        plt::named_plot("real",   this->plot_t_, this->plot_real_joint_pos_[i],   "r");
-        plt::named_plot("target", this->plot_t_, this->plot_target_joint_pos_[i], "b");
-        plt::xlim(this->plot_t_.front(), this->plot_t_.back());
+bool RL_Real::IMUInit(const std::string &device,int baud){
+    this->imu_fd_=open(device.c_str(),O_RDWR|O_NOCTTY|O_NONBLOCK);
+    if(this->imu_fd_<0){std::cout<<LOGGER::WARNING<<"Cannot open "<<device<<": "<<strerror(errno)<<std::endl;return false;}
+    struct termios tty;memset(&tty,0,sizeof(tty));tcgetattr(this->imu_fd_,&tty);
+    speed_t sp;switch(baud){case 921600:sp=B921600;break;case 115200:sp=B115200;break;default:close(this->imu_fd_);return false;}
+    cfsetospeed(&tty,sp);cfsetispeed(&tty,sp);
+    tty.c_cflag&=~PARENB;tty.c_cflag&=~CSTOPB;tty.c_cflag&=~CSIZE;tty.c_cflag|=CS8;tty.c_cflag&=~CRTSCTS;tty.c_cflag|=CREAD|CLOCAL;
+    tty.c_lflag&=~(ICANON|ECHO|ECHOE|ISIG);tty.c_iflag&=~(IXON|IXOFF|IXANY|ICRNL|INLCR);tty.c_oflag&=~OPOST;
+    tty.c_cc[VMIN]=0;tty.c_cc[VTIME]=1;tcsetattr(this->imu_fd_,TCSANOW,&tty);
+    return true;
+}
+
+void RL_Real::ReadIMUSerial(){
+    if(this->imu_fd_<0)return;
+    uint8_t tmp[1024];int n=read(this->imu_fd_,tmp,sizeof(tmp));
+    if(n>0){size_t old=this->imu_buf_.size();this->imu_buf_.resize(old+n);memcpy(this->imu_buf_.data()+old,tmp,n);}
+    const uint8_t H=0x55,A=0xAA,T=0x0A;int i=0;
+    while(i+19<=(int)this->imu_buf_.size()){
+        while(i+1<(int)this->imu_buf_.size()&&!(this->imu_buf_[i]==H&&this->imu_buf_[i+1]==A))i++;
+        if(i+19>(int)this->imu_buf_.size())break;
+        if(this->imu_buf_[i+18]!=T){i++;continue;}
+        uint8_t rid=this->imu_buf_[i+3];if(rid<1||rid>3){i++;continue;}
+        if(dm_crc16(this->imu_buf_.data()+i,16)!=(this->imu_buf_[i+16]|(this->imu_buf_[i+17]<<8))){i++;continue;}
+        float f1,f2,f3;memcpy(&f1,this->imu_buf_.data()+i+4,4);memcpy(&f2,this->imu_buf_.data()+i+8,4);memcpy(&f3,this->imu_buf_.data()+i+12,4);
+        {std::lock_guard<std::mutex> lock(this->imu_mutex_);
+         switch(rid){case 1:imu_acc_[0]=f1;imu_acc_[1]=f2;imu_acc_[2]=f3;break;
+                     case 2:imu_gyro_[0]=f1;imu_gyro_[1]=f2;imu_gyro_[2]=f3;break;
+                     case 3:imu_rpy_[0]=f1;imu_rpy_[1]=f2;imu_rpy_[2]=f3;break;}}
+        i+=19;
     }
-    plt::pause(0.0001);
+    if(i>0&&i<(int)this->imu_buf_.size())this->imu_buf_.erase(this->imu_buf_.begin(),this->imu_buf_.begin()+i);
+    else if(i>=(int)this->imu_buf_.size())this->imu_buf_.clear();
+    {std::lock_guard<std::mutex> lock(this->imu_mutex_);
+     float r=imu_rpy_[0]*M_PI/180.0f,p=imu_rpy_[1]*M_PI/180.0f,y=imu_rpy_[2]*M_PI/180.0f;
+     euler_to_quat(r,p,y,imu_quat_[0],imu_quat_[1],imu_quat_[2],imu_quat_[3]);}
+}
+
+// ============================================================================
+// Joystick (Linux /dev/input/js0)
+// ============================================================================
+void RL_Real::SetupJoystick(const std::string &device,int bits){
+    this->sys_js_=std::make_unique<Joystick>(device);
+    if(!this->sys_js_->isFound()){std::cout<<LOGGER::WARNING<<"No joystick at "<<device<<std::endl;return;}
+    this->sys_js_max_value_=(1<<(bits-1));
+}
+void RL_Real::GetJoystick(){
+    if(!this->sys_js_)return;
+    for(int i=0;i<20;++i){this->sys_js_button_[i].on_press=false;this->sys_js_button_[i].on_release=false;}
+    while(this->sys_js_->sample(&this->sys_js_event_)){
+        if(this->sys_js_event_.isButton()){int num=this->sys_js_event_.number;if(num<20)this->sys_js_button_[num].update(this->sys_js_event_.value);}
+        else if(this->sys_js_event_.isAxis()){int num=this->sys_js_event_.number;if(num>=10)continue;
+            double n=double(this->sys_js_event_.value)/this->sys_js_max_value_;
+            this->sys_js_axis_[num]=(std::abs(n)<this->axis_deadzone_)?0:this->sys_js_event_.value;}
+    }
+    if(this->sys_js_button_[0].on_press)this->control.SetGamepad(Input::Gamepad::A);
+    if(this->sys_js_button_[1].on_press)this->control.SetGamepad(Input::Gamepad::B);
+    if(this->sys_js_button_[2].on_press)this->control.SetGamepad(Input::Gamepad::X);
+    if(this->sys_js_button_[3].on_press)this->control.SetGamepad(Input::Gamepad::Y);
+    if(this->sys_js_button_[4].on_press)this->control.SetGamepad(Input::Gamepad::LB);
+    if(this->sys_js_button_[5].on_press)this->control.SetGamepad(Input::Gamepad::RB);
+    if(this->sys_js_axis_[7]<0)this->control.SetGamepad(Input::Gamepad::DPadUp);
+    if(this->sys_js_axis_[7]>0)this->control.SetGamepad(Input::Gamepad::DPadDown);
+    if(this->sys_js_axis_[6]>0)this->control.SetGamepad(Input::Gamepad::DPadLeft);
+    if(this->sys_js_axis_[6]<0)this->control.SetGamepad(Input::Gamepad::DPadRight);
+    if(this->sys_js_button_[4].pressed&&this->sys_js_button_[0].on_press)this->control.SetGamepad(Input::Gamepad::LB_A);
+    if(this->sys_js_button_[4].pressed&&this->sys_js_button_[1].on_press)this->control.SetGamepad(Input::Gamepad::LB_B);
+    if(this->sys_js_button_[4].pressed&&this->sys_js_button_[2].on_press)this->control.SetGamepad(Input::Gamepad::LB_X);
+    float ly=-float(this->sys_js_axis_[1])/float(this->sys_js_max_value_);
+    float lx=-float(this->sys_js_axis_[0])/float(this->sys_js_max_value_);
+    float rx=-float(this->sys_js_axis_[3])/float(this->sys_js_max_value_);
+    if(std::abs(ly)>this->axis_deadzone_||std::abs(lx)>this->axis_deadzone_||std::abs(rx)>this->axis_deadzone_){
+        this->control.x=ly;this->control.y=lx;this->control.yaw=rx;this->sys_js_active_=true;
+    }else if(this->sys_js_active_){this->control.x=0;this->control.y=0;this->control.yaw=0;this->sys_js_active_=false;}
+}
+
+// ============================================================================
+// Debug CSV
+// ============================================================================
+#ifdef CSV_LOGGER
+void RL_Real::CSVLoggerObs(){
+    int n=this->params.Get<int>("num_of_dofs");
+    auto dp=this->params.Get<std::vector<float>>("default_dof_pos");
+    std::ofstream f(this->csv_obs_filename_,std::ios_base::app);
+    f<<this->episode_length_buf<<",";
+    f<<this->obs.base_quat[0]<<","<<this->obs.base_quat[1]<<","<<this->obs.base_quat[2]<<","<<this->obs.base_quat[3]<<",";
+    f<<this->obs.ang_vel[0]<<","<<this->obs.ang_vel[1]<<","<<this->obs.ang_vel[2]<<",";
+    f<<this->imu_acc_[0]<<","<<this->imu_acc_[1]<<","<<this->imu_acc_[2]<<",";
+    f<<this->obs.commands[0]<<","<<this->obs.commands[1]<<","<<this->obs.commands[2]<<",";
+    auto gv=QuatRotateInverse(this->obs.base_quat,{0.0f,0.0f,-1.0f});
+    f<<gv[0]<<","<<gv[1]<<","<<gv[2]<<",";
+    for(int i=0;i<n;i++)f<<this->obs.dof_pos[i]<<",";
+    for(int i=0;i<n;i++)f<<this->obs.dof_vel[i]<<",";
+    for(int i=0;i<n;i++)f<<(this->obs.dof_pos[i]-dp[i])<<",";
+    for(int i=0;i<n;i++)f<<this->obs.actions[i]<<",";
+    for(int i=0;i<n;i++){f<<this->output_dof_pos[i];if(i<n-1)f<<",";}
+    f<<std::endl;
 }
 #endif
 
 // ============================================================================
-// Optional: ROS2 cmd_vel callback
+// main
 // ============================================================================
-#if defined(USE_ROS1) && defined(USE_ROS)
-void RL_Real::CmdvelCallback(const geometry_msgs::Twist::ConstPtr &msg)
-{
-    this->cmd_vel_ = *msg;
-}
-#elif defined(USE_ROS2) && defined(USE_ROS)
-void RL_Real::CmdvelCallback(const geometry_msgs::msg::Twist::SharedPtr msg)
-{
-    this->cmd_vel_ = *msg;
-}
-#endif
-
-// ============================================================================
-// Signal handler & main
-// ============================================================================
-#if defined(USE_ROS1) && defined(USE_ROS)
-void signalHandler(int signum)
-{
-    ros::shutdown();
-    exit(0);
-}
-#else  // CMAKE or ROS2
-volatile sig_atomic_t g_shutdown_requested = 0;
-void signalHandler(int signum)
-{
-    std::cout << LOGGER::INFO << "Received signal " << signum << ", shutting down..." << std::endl;
-    g_shutdown_requested = 1;
-}
-#endif
-
-int main(int argc, char **argv)
-{
-#if defined(USE_ROS1) && defined(USE_ROS)
-    signal(SIGINT, signalHandler);
-    ros::init(argc, argv, "rl_real_dog2");
-    RL_Real rl_sar(argc, argv);
-    ros::spin();
-#elif defined(USE_ROS2) && defined(USE_ROS)
-    rclcpp::init(argc, argv);
-    auto rl_sar = std::make_shared<RL_Real>(argc, argv);
-    rclcpp::spin(rl_sar->ros2_node);
+volatile sig_atomic_t g_shutdown_requested=0;
+void signalHandler(int s){
+    std::cout<<LOGGER::INFO<<"Signal "<<s<<", shutting down..."<<std::endl;
+    g_shutdown_requested=1;
     rclcpp::shutdown();
-#else  // CMAKE — no ROS
-    signal(SIGINT, signalHandler);
-    RL_Real rl_sar(argc, argv);
-    while (!g_shutdown_requested) { sleep(1); }
-    std::cout << LOGGER::INFO << "Exiting..." << std::endl;
+}
+
+int main(int argc,char**argv){
+    rclcpp::init(argc,argv);
+    signal(SIGINT,signalHandler);
+
+    auto node=std::make_shared<rclcpp::Node>("rl_real_dog2");
+
+    // Create RL_Real (no CAN args needed - motors via ROS2 topics)
+    auto rl=std::make_shared<RL_Real>();
+    rl->ros2_node=node;
+
+    // Motor state subscriber
+    rl->motor_state_sub_=node->create_subscription<motor_ros::msg::State>(
+        "/dm_states",10,
+        [rl](const motor_ros::msg::State::SharedPtr msg){rl->MotorStateCallback(msg);});
+
+    // Motor command publisher
+    rl->motor_cmd_pub_=node->create_publisher<motor_ros::msg::Command>("/dm_cmd",10);
+
+    // Joystick
+    rl->SetupJoystick("/dev/input/js0",16);
+
+#ifdef CSV_LOGGER
+    rl->CSVInit(rl->robot_name);
+    rl->csv_obs_filename_=rl->csv_filename;
+    size_t d=rl->csv_obs_filename_.rfind('.');
+    if(d!=std::string::npos)rl->csv_obs_filename_.insert(d,"_obs");
+    else rl->csv_obs_filename_+="_obs";
+    {std::ofstream f(rl->csv_obs_filename_);
+     f<<"step,imu_qw,imu_qx,imu_qy,imu_qz,gyro_x,gyro_y,gyro_z,acc_x,acc_y,acc_z,cmd_x,cmd_y,cmd_yaw,gravity_x,gravity_y,gravity_z,";
+     int n=rl->params.Get<int>("num_of_dofs");
+     for(int i=0;i<n;i++)f<<"dof_pos_"<<i<<",";
+     for(int i=0;i<n;i++)f<<"dof_vel_"<<i<<",";
+     for(int i=0;i<n;i++)f<<"dof_pos_rel_"<<i<<",";
+     for(int i=0;i<n;i++)f<<"action_raw_"<<i<<",";
+     for(int i=0;i<n;i++){f<<"target_pos_"<<i;if(i<n-1)f<<",";}
+     f<<std::endl;}
 #endif
+
+    rclcpp::executors::MultiThreadedExecutor exec(rclcpp::ExecutorOptions(),4);
+    exec.add_node(node);
+    while(rclcpp::ok()&&!g_shutdown_requested){exec.spin_some();usleep(10000);}
+
+    rclcpp::shutdown();
     return 0;
 }

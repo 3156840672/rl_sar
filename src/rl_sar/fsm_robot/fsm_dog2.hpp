@@ -50,20 +50,11 @@ class RLFSMStateGetUp : public RLFSMState
 public:
     RLFSMStateGetUp(RL *rl) : RLFSMState(*rl, "RLFSMStateGetUp") {}
 
-    float percent_pre_getup = 0.0f;
     float percent_getup = 0.0f;
-    std::vector<float> pre_running_pos = {
-        0.00, 1.36, -2.65,
-        0.00, 1.36, -2.65,
-        0.00, 1.36, -2.65,
-        0.00, 1.36, -2.65,
-        0.00, 0.00, 0.00, 0.00
-    };
     bool stand_from_passive = true;
 
     void Enter() override
     {
-        percent_pre_getup = 0.0f;
         percent_getup = 0.0f;
         if (rl.fsm.previous_state_->GetStateName() == "RLFSMStatePassive")
         {
@@ -79,15 +70,12 @@ public:
 
     void Run() override
     {
-        if(stand_from_passive)
-        {
-            if (Interpolate(percent_pre_getup, rl.now_state.motor_state.q, pre_running_pos, 1.0f, "Pre Getting up", true)) return;
-            if (Interpolate(percent_getup, pre_running_pos, rl.params.Get<std::vector<float>>("default_dof_pos"), 2.0f, "Getting up", true)) return;
-        }
-        else
-        {
-            if (Interpolate(percent_getup, rl.now_state.motor_state.q, rl.params.Get<std::vector<float>>("default_dof_pos"), 1.0f, "Getting up", true)) return;
-        }
+        // Smooth stand-up from current position directly to default_dof_pos.
+        // Duration: 3.0s from passive (gentle), 1.5s otherwise.
+        float duration = stand_from_passive ? 10.0f : 1.5f;
+        Interpolate(percent_getup, rl.now_state.motor_state.q,
+                    rl.params.Get<std::vector<float>>("default_dof_pos"),
+                    duration, "Getting up", true);
     }
 
     void Exit() override {}

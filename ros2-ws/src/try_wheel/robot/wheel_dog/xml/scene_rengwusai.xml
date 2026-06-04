@@ -1,0 +1,246 @@
+<mujoco model="robocon_task_arena">
+  <!-- ═══════════════════════════════════════════════════════════════════
+       Robocon 任务赛仿真场地  (MuJoCo XML)
+       ─────────────────────────────────────────────────────────────────
+       坐标系约定（与规则书一致）：
+         原点 (0,0,0) = 启动区与主场地交界线中点
+         X 轴：场地宽度，向右为正  (-2.0m ~ +2.0m)
+         Y 轴：场地长度，向场内为正 (0 ~ 6.0m)
+         Z 轴：垂直地面向上
+       所有尺寸已从 mm 转换为 m
+       ═══════════════════════════════════════════════════════════════════ -->
+
+  <include file="wheel_dog.xml"/>
+
+  <statistic center="0 2.5 0.4" extent="5.0"/>
+
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="-130" elevation="-20"/>
+  </visual>
+
+  <!-- ═══════════════════════════════════════════════════════════════════
+       材质定义
+       ═══════════════════════════════════════════════════════════════════ -->
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0"
+             width="512" height="3072"/>
+
+    <!-- 主场地地面：黄色 RGB(255,255,0) -->
+    <material name="mat_field"   rgba="1.000 1.000 0.000 1" reflectance="0.05"/>
+    <!-- 启动区地面：浅灰区分 -->
+    <material name="mat_start"   rgba="0.750 0.750 0.750 1" reflectance="0.05"/>
+    <!-- 围墙内侧：橘黄色 RGB(223,117,0) -->
+    <material name="mat_wall"    rgba="0.875 0.459 0.000 1" reflectance="0.10"/>
+    <!-- 减速带：橘黄色 -->
+    <material name="mat_bump"    rgba="0.875 0.459 0.000 1" reflectance="0.10"/>
+    <!-- 归位区 -->
+    <material name="mat_red"     rgba="0.784 0.114 0.192 1" reflectance="0.05"/>
+    <material name="mat_blue"    rgba="0.180 0.329 0.631 1" reflectance="0.05"/>
+    <material name="mat_gray"    rgba="0.502 0.502 0.502 1" reflectance="0.05"/>
+    <material name="mat_green"   rgba="0.459 0.741 0.259 1" reflectance="0.05"/>
+    <!-- 存放区标记：白色半透明 -->
+    <material name="mat_storage" rgba="1.000 1.000 1.000 0.70" reflectance="0.05"/>
+    <!-- 显示板：白色 -->
+    <material name="mat_display" rgba="1.000 1.000 1.000 1.0" reflectance="0.20"/>
+  </asset>
+
+  <worldbody>
+    <!-- 光源 -->
+    <light pos="0 3 5" dir="0 0 -1" directional="true"
+           diffuse="0.6 0.6 0.6" ambient="0.2 0.2 0.2"/>
+    <light pos="-2 0 3" dir="0.5 0.5 -1" diffuse="0.3 0.3 0.3"/>
+
+    <!-- ─────────────────────────────────────────────────────────────────
+         1. 地面
+         ─────────────────────────────────────────────────────────────────
+         主场地: 6000mm×4000mm, center=(0, 3.0, 0)
+         启动区: 1000mm×1500mm, center=(0,-0.75, 0) [场外延伸]
+         外围保底 plane 防止机器人跌落 -->
+    <geom name="floor_outer" type="plane" pos="0 3 -0.01" size="8 8 0.01"
+          rgba="0.25 0.25 0.25 1" friction="0.4 0.1 0.01"/>
+
+    <!-- 主场地黄色地面，厚 5mm -->
+    <geom name="field_floor" type="box" pos="0 3.0 -0.0025"
+          size="2.0 3.0 0.0025" material="mat_field"
+          friction="0.6 0.005 0.001"/>
+
+    <!-- 启动区地面 -->
+    <geom name="start_floor" type="box" pos="0 -0.75 -0.0025"
+          size="0.5 0.75 0.0025" material="mat_start"
+          friction="0.6 0.005 0.001"/>
+
+    <!-- ─────────────────────────────────────────────────────────────────
+         2. 场地围墙  高度 0.8m，厚度 0.05m
+            橘黄色 RGB(223,117,0)
+         ───────────────────────────────────────────────────────────────── -->
+    <!-- 左墙 X=-2.0，Y: 0~6m -->
+    <geom name="wall_left"  type="box" pos="-2.025 3.0 0.4"
+          size="0.025 3.0 0.4" material="mat_wall"/>
+    <!-- 右墙 X=+2.0 -->
+    <geom name="wall_right" type="box" pos=" 2.025 3.0 0.4"
+          size="0.025 3.0 0.4" material="mat_wall"/>
+    <!-- 后墙 Y=6.0 -->
+    <geom name="wall_back"  type="box" pos="0 6.025 0.4"
+          size="2.05 0.025 0.4" material="mat_wall"/>
+    <!-- 前墙左段 X:[-2.0,-0.5] (入口宽 1.0m 留空) -->
+    <geom name="wall_front_left"  type="box" pos="-1.25 0.0 0.4"
+          size="0.75 0.025 0.4" material="mat_wall"/>
+    <!-- 前墙右段 X:[+0.5,+2.0] -->
+    <geom name="wall_front_right" type="box" pos=" 1.25 0.0 0.4"
+          size="0.75 0.025 0.4" material="mat_wall"/>
+
+    <!-- ─────────────────────────────────────────────────────────────────
+         3. 减速带  Y=3.5m，贯穿全宽 4.0m
+            高 50mm，底宽 300mm；橘黄色
+            用梯形近似：底层 box(h=40mm) + 顶层窄 box(h=10mm)
+         ───────────────────────────────────────────────────────────────── -->
+    <geom name="bump_base" type="box" pos="0 3.5 0.02"
+          size="2.0 0.15 0.02" material="mat_bump"
+          friction="0.9 0.1 0.01"/>
+    <geom name="bump_top"  type="box" pos="0 3.5 0.045"
+          size="2.0 0.07 0.005" material="mat_bump"
+          friction="0.9 0.1 0.01"/>
+
+    <!-- ─────────────────────────────────────────────────────────────────
+         4. 物资箱归位区 (Placement Zones) × 4
+            400mm×400mm 地面标记，Y=5.4m
+            顺序（从左到右）：红(-1.2)、蓝(-0.4)、灰(+0.4)、绿(+1.2)
+         ───────────────────────────────────────────────────────────────── -->
+    <!-- 红色区（药品 ID:3） RGB(200,29,49) -->
+    <geom name="zone_red"   type="box" pos="-1.2 5.4 0.001"
+          size="0.2 0.2 0.001" material="mat_red"/>
+    <!-- 蓝色区（仪器 ID:2） RGB(46,84,161) -->
+    <geom name="zone_blue"  type="box" pos="-0.4 5.4 0.001"
+          size="0.2 0.2 0.001" material="mat_blue"/>
+    <!-- 灰色区（工具 ID:1） RGB(128,128,128) -->
+    <geom name="zone_gray"  type="box" pos=" 0.4 5.4 0.001"
+          size="0.2 0.2 0.001" material="mat_gray"/>
+    <!-- 绿色区（食品 ID:0） RGB(117,189,66) -->
+    <geom name="zone_green" type="box" pos=" 1.2 5.4 0.001"
+          size="0.2 0.2 0.001" material="mat_green"/>
+
+    <!-- 归位区白色边框线（各区四边，thickness=0.005m） -->
+    <!-- 红 -->
+    <geom type="box" pos="-1.2  5.601 0.003" size="0.200 0.003 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos="-1.2  5.199 0.003" size="0.200 0.003 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos="-1.401 5.4  0.003" size="0.003 0.200 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos="-0.999 5.4  0.003" size="0.003 0.200 0.002" rgba="1 1 1 0.9"/>
+    <!-- 蓝 -->
+    <geom type="box" pos="-0.4  5.601 0.003" size="0.200 0.003 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos="-0.4  5.199 0.003" size="0.200 0.003 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos="-0.601 5.4  0.003" size="0.003 0.200 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos="-0.199 5.4  0.003" size="0.003 0.200 0.002" rgba="1 1 1 0.9"/>
+    <!-- 灰 -->
+    <geom type="box" pos=" 0.4  5.601 0.003" size="0.200 0.003 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos=" 0.4  5.199 0.003" size="0.200 0.003 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos=" 0.199 5.4  0.003" size="0.003 0.200 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos=" 0.601 5.4  0.003" size="0.003 0.200 0.002" rgba="1 1 1 0.9"/>
+    <!-- 绿 -->
+    <geom type="box" pos=" 1.2  5.601 0.003" size="0.200 0.003 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos=" 1.2  5.199 0.003" size="0.200 0.003 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos=" 0.999 5.4  0.003" size="0.003 0.200 0.002" rgba="1 1 1 0.9"/>
+    <geom type="box" pos=" 1.401 5.4  0.003" size="0.003 0.200 0.002" rgba="1 1 1 0.9"/>
+
+    <!-- ─────────────────────────────────────────────────────────────────
+         5. 物资箱存放区 (Storage Zones) × 8
+            250mm×250mm 白色方格地标，2行×4列
+            行1: Y=1.625m  行2: Y=2.475m
+            列: X=-1.275, -0.425, +0.425, +1.275
+         ───────────────────────────────────────────────────────────────── -->
+    <!-- 行1 -->
+    <geom name="stor_r1c1" type="box" pos="-1.275 1.625 0.001"
+          size="0.125 0.125 0.001" material="mat_storage"/>
+    <geom name="stor_r1c2" type="box" pos="-0.425 1.625 0.001"
+          size="0.125 0.125 0.001" material="mat_storage"/>
+    <geom name="stor_r1c3" type="box" pos=" 0.425 1.625 0.001"
+          size="0.125 0.125 0.001" material="mat_storage"/>
+    <geom name="stor_r1c4" type="box" pos=" 1.275 1.625 0.001"
+          size="0.125 0.125 0.001" material="mat_storage"/>
+    <!-- 行2 -->
+    <geom name="stor_r2c1" type="box" pos="-1.275 2.475 0.001"
+          size="0.125 0.125 0.001" material="mat_storage"/>
+    <geom name="stor_r2c2" type="box" pos="-0.425 2.475 0.001"
+          size="0.125 0.125 0.001" material="mat_storage"/>
+    <geom name="stor_r2c3" type="box" pos=" 0.425 2.475 0.001"
+          size="0.125 0.125 0.001" material="mat_storage"/>
+    <geom name="stor_r2c4" type="box" pos=" 1.275 2.475 0.001"
+          size="0.125 0.125 0.001" material="mat_storage"/>
+
+    <!-- ─────────────────────────────────────────────────────────────────
+         6. 物资箱 (Material Boxes) × 8
+            250×250×250mm 静态正方体
+            初始位置：底面贴存放区上方 z=0.125m
+            列顺序：红、蓝、灰、绿（与归位区对应）
+         ───────────────────────────────────────────────────────────────── -->
+
+    <!-- 红色箱（药品）× 2  —— 自由体，可碰撞移动 -->
+    <body name="box_red_1" pos="-1.275 1.625 0.125">
+      <freejoint/>
+      <geom type="box" size="0.125 0.125 0.125" mass="0.5" material="mat_red" friction="0.6 0.1 0.01"/>
+    </body>
+    <body name="box_red_2" pos="-1.275 2.475 0.125">
+      <freejoint/>
+      <geom type="box" size="0.125 0.125 0.125" mass="0.5" material="mat_red" friction="0.6 0.1 0.01"/>
+    </body>
+
+    <!-- 蓝色箱（仪器）× 2 -->
+    <body name="box_blue_1" pos="-0.425 1.625 0.125">
+      <freejoint/>
+      <geom type="box" size="0.125 0.125 0.125" mass="0.5" material="mat_blue" friction="0.6 0.1 0.01"/>
+    </body>
+    <body name="box_blue_2" pos="-0.425 2.475 0.125">
+      <freejoint/>
+      <geom type="box" size="0.125 0.125 0.125" mass="0.5" material="mat_blue" friction="0.6 0.1 0.01"/>
+    </body>
+
+    <!-- 灰色箱（工具）× 2 -->
+    <body name="box_gray_1" pos=" 0.425 1.625 0.125">
+      <freejoint/>
+      <geom type="box" size="0.125 0.125 0.125" mass="0.5" material="mat_gray" friction="0.6 0.1 0.01"/>
+    </body>
+    <body name="box_gray_2" pos=" 0.425 2.475 0.125">
+      <freejoint/>
+      <geom type="box" size="0.125 0.125 0.125" mass="0.5" material="mat_gray" friction="0.6 0.1 0.01"/>
+    </body>
+
+    <!-- 绿色箱（食品）× 2 -->
+    <body name="box_green_1" pos=" 1.275 1.625 0.125">
+      <freejoint/>
+      <geom type="box" size="0.125 0.125 0.125" mass="0.5" material="mat_green" friction="0.6 0.1 0.01"/>
+    </body>
+    <body name="box_green_2" pos=" 1.275 2.475 0.125">
+      <freejoint/>
+      <geom type="box" size="0.125 0.125 0.125" mass="0.5" material="mat_green" friction="0.6 0.1 0.01"/>
+    </body>
+
+    <!-- ─────────────────────────────────────────────────────────────────
+         7. 智力题目显示板 (Display Board)
+            尺寸 1600mm×900mm，中心高 1.5m
+            位于后墙外侧 Y=6.08m
+            支架：左右两根立柱
+         ───────────────────────────────────────────────────────────────── -->
+    <geom name="display_board" type="box"
+          pos="0 6.08 1.5" size="0.80 0.01 0.45"
+          material="mat_display"/>
+    <!-- 支架立柱 -->
+    <geom name="pole_left"  type="cylinder" pos="-0.72 6.08 0.75"
+          size="0.02 0.75" rgba="0.30 0.30 0.30 1"/>
+    <geom name="pole_right" type="cylinder" pos=" 0.72 6.08 0.75"
+          size="0.02 0.75" rgba="0.30 0.30 0.30 1"/>
+
+    <!-- ─────────────────────────────────────────────────────────────────
+         8. 场地辅助标线（白色，thickness=5mm）
+         ───────────────────────────────────────────────────────────────── -->
+    <!-- 启动区入口线 Y=0 -->
+    <geom type="box" pos="0  0.000 0.0005" size="0.500 0.003 0.0005" rgba="1 1 1 0.9"/>
+    <!-- 启动区外沿线 Y=-1.5 -->
+    <geom type="box" pos="0 -1.500 0.0005" size="0.500 0.003 0.0005" rgba="1 1 1 0.9"/>
+    <!-- 启动区左边线 -->
+    <geom type="box" pos="-0.500 -0.750 0.0005" size="0.003 0.750 0.0005" rgba="1 1 1 0.9"/>
+    <!-- 启动区右边线 -->
+    <geom type="box" pos=" 0.500 -0.750 0.0005" size="0.003 0.750 0.0005" rgba="1 1 1 0.9"/>
+
+  </worldbody>
+</mujoco>

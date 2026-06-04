@@ -5,12 +5,11 @@
  * rl_real_dog2.hpp - Real robot driver for custom Dog2 quadruped.
  *
  * Hardware interface:
- *   - Motors: SocketCAN (via USB-to-CAN adapter, e.g. can0)
- *   - IMU:    USB serial (e.g. /dev/ttyUSB0)
+ *   - Motors:  ROS2 topic via motor_node (DM8009 motors over CAN)
+ *              Subscribe: /dm_states  (motor_ros::msg::State)
+ *              Publish:   /dm_cmd     (motor_ros::msg::Command)
+ *   - IMU:     USB serial (DM-IMU-L1, e.g. /dev/ttyACM0 @ 921600)
  *   - Joystick: Linux joystick (/dev/input/js0)
- *
- * CAN protocol and IMU protocol are configurable via YAML.
- * See docstrings on SendMotorCmd() and RecvMotorState() for details.
  */
 
 #ifndef RL_REAL_DOG2_HPP
@@ -18,7 +17,6 @@
 
 // #define PLOT
 // #define CSV_LOGGER
-// #define USE_ROS
 
 #include "rl_sdk.hpp"
 #include "observation_buffer.hpp"
@@ -29,32 +27,22 @@
 #include <csignal>
 #include <string>
 #include <vector>
+#include <array>
 #include <cstring>
 #include <unistd.h>
 #include <fcntl.h>
 #include <termios.h>
 #include <mutex>
 #include <thread>
+#include <algorithm>
 
-// SocketCAN
-#include <linux/can.h>
-#include <linux/can/raw.h>
-#include <net/if.h>
-#include <sys/socket.h>
-#include <sys/ioctl.h>
-#include <sys/select.h>
+// ROS2
+#include <rclcpp/rclcpp.hpp>
+#include <motor_ros/msg/command.hpp>
+#include <motor_ros/msg/state.hpp>
 
 // Joystick
 #include "joystick.hh"
-
-// Optional ROS2
-#if defined(USE_ROS1) && defined(USE_ROS)
-#include <ros/ros.h>
-#include <geometry_msgs/Twist.h>
-#elif defined(USE_ROS2) && defined(USE_ROS)
-#include <rclcpp/rclcpp.hpp>
-#include <geometry_msgs/msg/twist.hpp>
-#endif
 
 // Optional plotting
 #ifdef PLOT
@@ -81,19 +69,21 @@ public:
 };
 
 /// @brief Real robot driver for Dog2.
-/// @details Communication: SocketCAN for motors, serial for IMU, Linux joystick for control.
+/// @details Motors via ROS2 /dm_cmd, state from /dm_states. IMU via serial. Joystick via Linux input.
 class RL_Real : public RL
 {
 public:
-    /// @param argc Standard argc from main()
-    /// @param argv argv[1] = CAN interface name (e.g. "can0")
-    ///             argv[2] = IMU serial device (e.g. "/dev/ttyUSB0", optional, default "/dev/ttyUSB0")
-    RL_Real(int argc, char **argv);
+    /// @param argc/argv from main()
+    RL_Real();
     ~RL_Real();
 
-#if defined(USE_ROS2) && defined(USE_ROS)
-    std::shared_ptr<rclcpp::Node> ros2_node;
-#endif
+    rclcpp::Node::SharedPtr ros2_node;
+
+    // Motor pub/sub (public so main() can init)
+    rclcpp::Publisher<motor_ros::msg::Command>::SharedPtr motor_cmd_pub_;
+    rclcpp::Subscription<motor_ros::msg::State>::SharedPtr motor_state_sub_;
+    void MotorStateCallback(const motor_ros::msg::State::SharedPtr msg);
+    void SetupJoystick(const std::string &device, int bits);
 
 private:
     // ========================================================================
@@ -106,50 +96,21 @@ private:
     void RobotControl();
 
     // ========================================================================
-    // CAN communication
+    // ROS2 motor communication (sub/pub declared in public section above)
     // ========================================================================
-    int can_socket_;             ///< Raw CAN socket file descriptor
-    std::string can_ifname_;     ///< CAN interface name ("can0")
-
-    /// @brief Open and bind a raw CAN socket on @p ifname.
-    /// @return true on success.
-    bool CanInit(const std::string &ifname);
-
-    /// @brief Send one motor PD command over CAN.
-    /// @details Fill in your CAN protocol here.
-    /// @param motor_index  Motor index in joint_mapping order (0..num_dofs-1)
-    /// @param q            Desired joint position [rad]
-    /// @param dq           Desired joint velocity [rad/s]
-    /// @param kp           Position gain
-    /// @param kd           Velocity gain
-    /// @param tau          Feed-forward torque [Nm]
-    void SendMotorCmd(int motor_index, float q, float dq, float kp, float kd, float tau);
-
-    /// @brief Receive all motor state frames (non-blocking, one pass).
-    /// @details Fill in your CAN protocol here.
-    /// Updates can_motor_q_, can_motor_dq_, can_motor_tau_ internal buffers.
-    void RecvMotorState();
-
-    /// @brief Receive IMU data frame from CAN (if IMU is on CAN bus).
-    /// @details Use this ONLY if IMU is on CAN. Otherwise use ReadIMUSerial().
-    void RecvIMUFromCAN();
-
-    // CAN-received motor data buffers (indexed by joint_mapping order)
-    std::vector<float> can_motor_q_;
-    std::vector<float> can_motor_dq_;
-    std::vector<float> can_motor_tau_;
-
-    // IMU data from CAN (fallback if IMU is on CAN bus)
-    std::vector<float> can_imu_quat_;
-    std::vector<float> can_imu_gyro_;
-    std::vector<float> can_imu_acc_;
+    std::vector<float> motor_pos_;      ///< joint positions [rad]
+    std::vector<float> motor_vel_;      ///< joint velocities [rad/s]
+    std::vector<float> motor_tau_;      ///< joint torques [Nm]
+    std::mutex motor_mutex_;
 
     // ========================================================================
-    // IMU (USB serial)
+    // IMU (USB serial — DM IMU protocol)
     // ========================================================================
     int imu_fd_;                    ///< Serial port file descriptor (-1 if not used)
-    std::string imu_device_;        ///< Serial device path (e.g. "/dev/ttyUSB0")
-    int imu_baud_;                  ///< Baud rate (default 115200)
+    std::string imu_device_;        ///< Serial device path (e.g. "/dev/ttyACM0")
+    int imu_baud_;                  ///< Baud rate (default 921600)
+    std::vector<uint8_t> imu_buf_;  ///< Serial receive buffer
+    std::vector<float> imu_rpy_;    ///< [roll_deg, pitch_deg, yaw_deg] from RID=1
     std::vector<float> imu_quat_;   ///< [w, x, y, z]
     std::vector<float> imu_gyro_;   ///< [gx, gy, gz]
     std::vector<float> imu_acc_;    ///< [ax, ay, az]
@@ -174,8 +135,6 @@ private:
     float axis_deadzone_ = 0.05f;
     int sys_js_max_value_ = (1 << (16 - 1));
 
-    /// @brief Open the Linux joystick device.
-    void SetupJoystick(const std::string &device, int bits);
     /// @brief Poll joystick events and update button/axis state.
     void GetJoystick();
 
@@ -195,16 +154,11 @@ private:
 #endif
 
     // ========================================================================
-    // Optional ROS2
+    // Debug CSV
     // ========================================================================
-#if defined(USE_ROS1) && defined(USE_ROS)
-    geometry_msgs::Twist cmd_vel_;
-    ros::Subscriber cmd_vel_subscriber_;
-    void CmdvelCallback(const geometry_msgs::Twist::ConstPtr &msg);
-#elif defined(USE_ROS2) && defined(USE_ROS)
-    geometry_msgs::msg::Twist cmd_vel_;
-    rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_subscriber_;
-    void CmdvelCallback(const geometry_msgs::msg::Twist::SharedPtr msg);
+#ifdef CSV_LOGGER
+    std::string csv_obs_filename_;
+    void CSVLoggerObs();
 #endif
 };
 
