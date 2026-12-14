@@ -1,0 +1,3 @@
+[submodule "lib/libsockcanpp"]
+	path = lib/libsockcanpp
+	url = https://github.com/SimonCahill/libsockcanpp

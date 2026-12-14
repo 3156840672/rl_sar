@@ -12,6 +12,7 @@
 #include "fsm_d1.hpp"
 #include "fsm_g1.hpp"
 #include "fsm_go2.hpp"
+#include "fsm_go1.hpp"
 #include "fsm_go2w.hpp"
 #include "fsm_gr1t1.hpp"
 #include "fsm_gr1t2.hpp"
@@ -20,5 +21,7 @@
 #include "fsm_tita.hpp"
 #include "fsm_dog1.hpp"
 #include "fsm_dog2.hpp"
+#include "fsm_as2w.hpp"
+#include "fsm_scale_x.hpp"
 
 #endif // FSM_ALL_HPP

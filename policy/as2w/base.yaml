@@ -1,0 +1,50 @@
+# Copyright (c) 2024-2025 Ziqi Fan
+# SPDX-License-Identifier: Apache-2.0
+#
+# Unitree AS2-W (12 leg joints + 4 wheel joints), robot_lab training order:
+#   legs   FR, FL, RR, RL
+#   wheels FR, FL, RR, RL
+# NOTE: this order must match the real robot's joint order for deployment.
+# joint_mapping maps this order to the MuJoCo model order (FL, FR, RL, RR).
+
+as2w:
+  dt: 0.005
+  decimation: 4
+  fixed_kp: [70.0, 70.0, 80.0,
+             70.0, 70.0, 80.0,
+             70.0, 70.0, 80.0,
+             70.0, 70.0, 80.0,
+             0.0, 0.0, 0.0, 0.0]
+  fixed_kd: [5.0, 5.0, 6.0,
+             5.0, 5.0, 6.0,
+             5.0, 5.0, 6.0,
+             5.0, 5.0, 6.0,
+             1.0, 1.0, 1.0, 1.0]
+  num_of_dofs: 16
+  wheel_indices: [12, 13, 14, 15]
+  torque_limits: [60.0, 60.0, 90.0,
+                  60.0, 60.0, 90.0,
+                  60.0, 60.0, 90.0,
+                  60.0, 60.0, 90.0,
+                  15.0, 15.0, 15.0, 15.0]
+  default_dof_pos: [0.0, 0.75, -1.5,
+                    0.0, 0.75, -1.5,
+                    0.0, 0.75, -1.5,
+                    0.0, 0.75, -1.5,
+                    0.0, 0.0, 0.0, 0.0]
+  joint_names: ["FR_hip", "FR_thigh", "FR_calf",
+                "FL_hip", "FL_thigh", "FL_calf",
+                "RR_hip", "RR_thigh", "RR_calf",
+                "RL_hip", "RL_thigh", "RL_calf",
+                "FR_foot", "FL_foot", "RR_foot", "RL_foot"]
+  joint_controller_names: ["FR_hip_controller", "FR_thigh_controller", "FR_calf_controller",
+                           "FL_hip_controller", "FL_thigh_controller", "FL_calf_controller",
+                           "RR_hip_controller", "RR_thigh_controller", "RR_calf_controller",
+                           "RL_hip_controller", "RL_thigh_controller", "RL_calf_controller",
+                           "FR_foot_controller", "FL_foot_controller", "RR_foot_controller", "RL_foot_controller"]
+  # policy index -> MuJoCo joint/actuator/sensor index (model order FL, FR, RL, RR)
+  joint_mapping: [4, 5, 6,
+                  0, 1, 2,
+                  12, 13, 14,
+                  8, 9, 10,
+                  7, 3, 15, 11]

@@ -4,6 +4,7 @@
  */
 
 #include "rl_sdk.hpp"
+#include <cmath>
 
 void RL::StateController(const RobotState<float>* state, RobotCommand<float>* command)
 {
@@ -110,6 +111,27 @@ std::vector<float> RL::ComputeObservation()
         {
             obs_list.push_back(this->obs.actions);
         }
+        else if (observation == "behavior")
+        {
+            obs_list.push_back(this->obs.behavior);
+        }
+        else if (observation == "phase_clock")
+        {
+            if (this->obs.behavior.size() != 8)
+            {
+                throw std::runtime_error("phase_clock requires an 8-value behavior command");
+            }
+            const float phase = this->obs.behavior[0];
+            const float bound = this->obs.behavior[1];
+            const float pace = this->obs.behavior[2];
+            const float shifts[4] = {bound + pace, phase + bound, phase + pace, 0.0f};
+            std::vector<float> clock(4);
+            for (int i = 0; i < 4; ++i)
+            {
+                clock[i] = std::sin(2.0f * 3.14159265358979323846f * (this->phase_cycle + shifts[i]));
+            }
+            obs_list.push_back(clock);
+        }
         // ============= Other Observations =============
         else if (observation == "whole_body_tracking/motion_command")
         {
@@ -187,13 +209,14 @@ void RL::InitObservations()
     this->obs.lin_vel = {0.0f, 0.0f, 0.0f};
     this->obs.ang_vel = {0.0f, 0.0f, 0.0f};
     this->obs.gravity_vec = {0.0f, 0.0f, -1.0f};
-    this->obs.commands = {0.0f, 0.0f, 0.0f};
+    this->obs.commands = this->params.Get<std::vector<float>>("default_commands");
     this->obs.base_quat = {0.0f, 0.0f, 0.0f, 1.0f};
     this->obs.dof_pos = this->params.Get<std::vector<float>>("default_dof_pos");
     this->obs.dof_vel.clear();
     this->obs.dof_vel.resize(this->params.Get<int>("num_of_dofs"), 0.0f);
     this->obs.actions.clear();
     this->obs.actions.resize(this->params.Get<int>("num_of_dofs"), 0.0f);
+    this->obs.behavior = {0.5f, 0.0f, 0.0f, 2.5f, 0.30f, 0.0f, 0.30f, 0.10f};
     this->ComputeObservation();
 }
 
@@ -227,6 +250,7 @@ void RL::InitRL(std::string robot_config_path)
     std::lock_guard<std::mutex> lock(this->model_mutex);
 
     this->ReadYaml(robot_config_path, "config.yaml");
+    this->phase_cycle = 0.0f;
 
     // init joint num first
     this->InitJointNum(this->params.Get<int>("num_of_dofs"));

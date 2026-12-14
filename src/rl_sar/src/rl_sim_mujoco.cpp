@@ -4,6 +4,40 @@
  */
 
 #include "rl_sim_mujoco.hpp"
+#include <filesystem>
+#include <fstream>
+
+class Go1GlfwAdapter : public mj::GlfwAdapter
+{
+public:
+    explicit Go1GlfwAdapter(std::function<void(Input::Keyboard)> on_key) : on_key_(std::move(on_key)) {}
+
+    void OnKey(int key, int scancode, int act) override
+    {
+        Input::Keyboard command = Input::Keyboard::None;
+        if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z &&
+            std::string("ABCDEFGHJMNPQRSVWXZ").find(static_cast<char>(key)) != std::string::npos)
+        {
+            command = static_cast<Input::Keyboard>(static_cast<int>(Input::Keyboard::A) + key - GLFW_KEY_A);
+        }
+        else if ((key >= GLFW_KEY_0 && key <= GLFW_KEY_5) || key == GLFW_KEY_9)
+        {
+            command = static_cast<Input::Keyboard>(static_cast<int>(Input::Keyboard::Num0) + key - GLFW_KEY_0);
+        }
+        else if (key == GLFW_KEY_SPACE) command = Input::Keyboard::Space;
+        else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) command = Input::Keyboard::Enter;
+
+        if (command != Input::Keyboard::None)
+        {
+            if (act == GLFW_PRESS) on_key_(command);
+            return;
+        }
+        mj::GlfwAdapter::OnKey(key, scancode, act);
+    }
+
+private:
+    std::function<void(Input::Keyboard)> on_key_;
+};
 
 RL_Sim* RL_Sim::instance = nullptr;
 
@@ -57,9 +91,17 @@ RL_Sim::RL_Sim(int argc, char **argv)
     mjv_defaultPerturb(&pert);
 
     // simulate object encapsulates the UI
+    std::unique_ptr<mj::GlfwAdapter> ui_adapter;
+    if (this->robot_name == "go1")
+    {
+        ui_adapter = std::make_unique<Go1GlfwAdapter>([this](Input::Keyboard key) { viewer_keys.push(key); });
+    }
+    else
+    {
+        ui_adapter = std::make_unique<mj::GlfwAdapter>();
+    }
     sim = std::make_unique<mj::Simulate>(
-        std::make_unique<mj::GlfwAdapter>(),
-        &cam, &opt, &pert, /* is_passive = */ false);
+        std::move(ui_adapter), &cam, &opt, &pert, /* is_passive = */ false);
 
     std::string filename = std::string(CMAKE_CURRENT_SOURCE_DIR) + "/../rl_sar_zoo/" + this->robot_name + "_description/mjcf/" + this->scene_name + ".xml";
 
@@ -80,9 +122,46 @@ RL_Sim::RL_Sim(int argc, char **argv)
     this->mj_model = m;
     this->mj_data = d;
     this->SetupSysJoystick("/dev/input/js0", 16); // 16 bits joystick
+    if (this->robot_name == "go1")
+    {
+        const auto name_path = std::filesystem::path("/sys/class/input") /
+            std::filesystem::path("/dev/input/js0").filename() / ".." / "name";
+        std::ifstream name_file(name_path);
+        std::string joystick_name;
+        std::getline(name_file, joystick_name);
+        if (joystick_name == "Microsoft Thunderobot G30S TE")
+        {
+            this->js_btn_X = 3;
+            this->js_btn_Y = 4;
+            this->js_btn_LB = 6;
+            this->js_btn_RB = 7;
+            this->js_btn_LStick = 13;
+            this->js_btn_RStick = 14;
+        }
+        if (const char *button = std::getenv("RL_SAR_JS_RB"))
+        {
+            this->js_btn_RB = std::stoi(button);
+            if (this->js_btn_RB < 0 || this->js_btn_RB >= 20)
+                throw std::runtime_error("RL_SAR_JS_RB must be a button index from 0 to 19");
+        }
+        if (!joystick_name.empty())
+            std::cout << LOGGER::INFO << "[Joystick] " << joystick_name
+                      << " A=" << this->js_btn_A << " B=" << this->js_btn_B
+                      << " X=" << this->js_btn_X << " Y=" << this->js_btn_Y
+                      << " LB=" << this->js_btn_LB << " RB=" << this->js_btn_RB << std::endl;
+    }
 
     // read params from yaml
     this->ReadYaml(this->robot_name, "base.yaml");
+
+    if (this->robot_name == "go1" || this->robot_name == "as2w")
+    {
+        const std::lock_guard<std::recursive_mutex> lock(sim->mtx);
+        int home = mj_name2id(this->mj_model, mjOBJ_KEY, "home");
+        if (home < 0) throw std::runtime_error("Missing home keyframe");
+        mj_resetDataKeyframe(this->mj_model, this->mj_data, home);
+        mj_forward(this->mj_model, this->mj_data);
+    }
 
     // auto load FSM by robot_name
     if (FSMManager::GetInstance().IsTypeSupported(this->robot_name))
@@ -192,6 +271,9 @@ void RL_Sim::RobotControl()
     // Lock the sim mutex once for the entire control cycle to prevent race conditions
     const std::lock_guard<std::recursive_mutex> lock(sim->mtx);
 
+    Input::Keyboard viewer_key;
+    if (this->viewer_keys.try_pop(viewer_key)) this->control.SetKeyboard(viewer_key);
+
     this->GetState(&this->robot_state);
 
     this->StateController(&this->robot_state, &this->robot_command);
@@ -200,7 +282,15 @@ void RL_Sim::RobotControl()
     {
         if (this->mj_model && this->mj_data)
         {
-            mj_resetData(this->mj_model, this->mj_data);
+            if (this->robot_name == "go1" || this->robot_name == "as2w")
+            {
+                mj_resetDataKeyframe(this->mj_model, this->mj_data,
+                    mj_name2id(this->mj_model, mjOBJ_KEY, "home"));
+            }
+            else
+            {
+                mj_resetData(this->mj_model, this->mj_data);
+            }
             mj_forward(this->mj_model, this->mj_data);
         }
     }
@@ -253,12 +343,13 @@ void RL_Sim::GetSysJoystick()
 
     while (this->sys_js->sample(&this->sys_js_event))
     {
-        if (this->sys_js_event.isButton())
+        if (this->sys_js_event.isButton() && this->sys_js_event.number < 20)
         {
             this->sys_js_button[this->sys_js_event.number].update(this->sys_js_event.value);
         }
-        else if (this->sys_js_event.isAxis())
+        else if (this->sys_js_event.isAxis() && this->sys_js_event.number < 10)
         {
+            this->sys_js_axis_seen[this->sys_js_event.number] = true;
             double normalized = double(this->sys_js_event.value) / this->sys_js_max_value;
             if (std::abs(normalized) < this->axis_deadzone)
             {
@@ -271,39 +362,70 @@ void RL_Sim::GetSysJoystick()
         }
     }
 
-    if (this->sys_js_button[0].on_press) this->control.SetGamepad(Input::Gamepad::A);
-    if (this->sys_js_button[1].on_press) this->control.SetGamepad(Input::Gamepad::B);
-    if (this->sys_js_button[2].on_press) this->control.SetGamepad(Input::Gamepad::X);
-    if (this->sys_js_button[3].on_press) this->control.SetGamepad(Input::Gamepad::Y);
-    if (this->sys_js_button[4].on_press) this->control.SetGamepad(Input::Gamepad::LB);
-    if (this->sys_js_button[5].on_press) this->control.SetGamepad(Input::Gamepad::RB);
-    if (this->sys_js_button[9].on_press) this->control.SetGamepad(Input::Gamepad::LStick);
-    if (this->sys_js_button[10].on_press) this->control.SetGamepad(Input::Gamepad::RStick);
-    if (this->sys_js_axis[7] < 0) this->control.SetGamepad(Input::Gamepad::DPadUp);
-    if (this->sys_js_axis[7] > 0) this->control.SetGamepad(Input::Gamepad::DPadDown);
-    if (this->sys_js_axis[6] > 0) this->control.SetGamepad(Input::Gamepad::DPadLeft);
-    if (this->sys_js_axis[6] < 0) this->control.SetGamepad(Input::Gamepad::DPadRight);
-    if (this->sys_js_button[4].pressed && this->sys_js_button[0].on_press) this->control.SetGamepad(Input::Gamepad::LB_A);
-    if (this->sys_js_button[4].pressed && this->sys_js_button[1].on_press) this->control.SetGamepad(Input::Gamepad::LB_B);
-    if (this->sys_js_button[4].pressed && this->sys_js_button[2].on_press) this->control.SetGamepad(Input::Gamepad::LB_X);
-    if (this->sys_js_button[4].pressed && this->sys_js_button[3].on_press) this->control.SetGamepad(Input::Gamepad::LB_Y);
-    if (this->sys_js_button[4].pressed && this->sys_js_button[9].on_press) this->control.SetGamepad(Input::Gamepad::LB_LStick);
-    if (this->sys_js_button[4].pressed && this->sys_js_button[10].on_press) this->control.SetGamepad(Input::Gamepad::LB_RStick);
-    if (this->sys_js_button[4].pressed && this->sys_js_axis[7] < 0) this->control.SetGamepad(Input::Gamepad::LB_DPadUp);
-    if (this->sys_js_button[4].pressed && this->sys_js_axis[7] > 0) this->control.SetGamepad(Input::Gamepad::LB_DPadDown);
-    if (this->sys_js_button[4].pressed && this->sys_js_axis[6] > 0) this->control.SetGamepad(Input::Gamepad::LB_DPadRight);
-    if (this->sys_js_button[4].pressed && this->sys_js_axis[6] < 0) this->control.SetGamepad(Input::Gamepad::LB_DPadLeft);
-    if (this->sys_js_button[5].pressed && this->sys_js_button[0].on_press) this->control.SetGamepad(Input::Gamepad::RB_A);
-    if (this->sys_js_button[5].pressed && this->sys_js_button[1].on_press) this->control.SetGamepad(Input::Gamepad::RB_B);
-    if (this->sys_js_button[5].pressed && this->sys_js_button[2].on_press) this->control.SetGamepad(Input::Gamepad::RB_X);
-    if (this->sys_js_button[5].pressed && this->sys_js_button[3].on_press) this->control.SetGamepad(Input::Gamepad::RB_Y);
-    if (this->sys_js_button[5].pressed && this->sys_js_button[9].on_press) this->control.SetGamepad(Input::Gamepad::RB_LStick);
-    if (this->sys_js_button[5].pressed && this->sys_js_button[10].on_press) this->control.SetGamepad(Input::Gamepad::RB_RStick);
-    if (this->sys_js_button[5].pressed && this->sys_js_axis[7] < 0) this->control.SetGamepad(Input::Gamepad::RB_DPadUp);
-    if (this->sys_js_button[5].pressed && this->sys_js_axis[7] > 0) this->control.SetGamepad(Input::Gamepad::RB_DPadDown);
-    if (this->sys_js_button[5].pressed && this->sys_js_axis[6] > 0) this->control.SetGamepad(Input::Gamepad::RB_DPadRight);
-    if (this->sys_js_button[5].pressed && this->sys_js_axis[6] < 0) this->control.SetGamepad(Input::Gamepad::RB_DPadLeft);
-    if (this->sys_js_button[4].pressed && this->sys_js_button[5].on_press) this->control.SetGamepad(Input::Gamepad::LB_RB);
+    const int dpad_x = (this->sys_js_axis[6] > 0) - (this->sys_js_axis[6] < 0);
+    const int dpad_y = (this->sys_js_axis[7] > 0) - (this->sys_js_axis[7] < 0);
+    const bool dpad_x_event = this->robot_name != "go1" || (dpad_x != 0 && dpad_x != this->dpad_x_last);
+    const bool dpad_y_event = this->robot_name != "go1" || (dpad_y != 0 && dpad_y != this->dpad_y_last);
+    const bool lb_press = this->sys_js_button[this->js_btn_LB].on_press;
+    const bool rb_press = this->sys_js_button[this->js_btn_RB].on_press;
+
+    if (this->sys_js_button[this->js_btn_A].on_press) this->control.SetGamepad(Input::Gamepad::A);
+    if (this->sys_js_button[this->js_btn_B].on_press) this->control.SetGamepad(Input::Gamepad::B);
+    if (this->sys_js_button[this->js_btn_X].on_press) this->control.SetGamepad(Input::Gamepad::X);
+    if (this->sys_js_button[this->js_btn_Y].on_press) this->control.SetGamepad(Input::Gamepad::Y);
+    if (this->sys_js_button[this->js_btn_LB].on_press) this->control.SetGamepad(Input::Gamepad::LB);
+    if (this->sys_js_button[this->js_btn_RB].on_press) this->control.SetGamepad(Input::Gamepad::RB);
+    if (this->sys_js_button[this->js_btn_LStick].on_press) this->control.SetGamepad(Input::Gamepad::LStick);
+    if (this->sys_js_button[this->js_btn_RStick].on_press) this->control.SetGamepad(Input::Gamepad::RStick);
+    if (dpad_y < 0 && dpad_y_event) this->control.SetGamepad(Input::Gamepad::DPadUp);
+    if (dpad_y > 0 && dpad_y_event) this->control.SetGamepad(Input::Gamepad::DPadDown);
+    if (dpad_x > 0 && dpad_x_event) this->control.SetGamepad(Input::Gamepad::DPadLeft);
+    if (dpad_x < 0 && dpad_x_event) this->control.SetGamepad(Input::Gamepad::DPadRight);
+    if (this->sys_js_button[this->js_btn_LB].pressed && this->sys_js_button[this->js_btn_A].on_press) this->control.SetGamepad(Input::Gamepad::LB_A);
+    if (this->sys_js_button[this->js_btn_LB].pressed && this->sys_js_button[this->js_btn_B].on_press) this->control.SetGamepad(Input::Gamepad::LB_B);
+    if (this->sys_js_button[this->js_btn_LB].pressed && this->sys_js_button[this->js_btn_X].on_press) this->control.SetGamepad(Input::Gamepad::LB_X);
+    if (this->sys_js_button[this->js_btn_LB].pressed && this->sys_js_button[this->js_btn_Y].on_press) this->control.SetGamepad(Input::Gamepad::LB_Y);
+    if (this->sys_js_button[this->js_btn_LB].pressed && this->sys_js_button[this->js_btn_LStick].on_press) this->control.SetGamepad(Input::Gamepad::LB_LStick);
+    if (this->sys_js_button[this->js_btn_LB].pressed && this->sys_js_button[this->js_btn_RStick].on_press) this->control.SetGamepad(Input::Gamepad::LB_RStick);
+    if (this->sys_js_button[this->js_btn_LB].pressed && (dpad_y_event || lb_press) && dpad_y < 0) this->control.SetGamepad(Input::Gamepad::LB_DPadUp);
+    if (this->sys_js_button[this->js_btn_LB].pressed && (dpad_y_event || lb_press) && dpad_y > 0) this->control.SetGamepad(Input::Gamepad::LB_DPadDown);
+    if (this->sys_js_button[this->js_btn_LB].pressed && (dpad_x_event || lb_press) && dpad_x > 0) this->control.SetGamepad(Input::Gamepad::LB_DPadLeft);
+    if (this->sys_js_button[this->js_btn_LB].pressed && (dpad_x_event || lb_press) && dpad_x < 0) this->control.SetGamepad(Input::Gamepad::LB_DPadRight);
+    if (this->sys_js_button[this->js_btn_RB].pressed && this->sys_js_button[this->js_btn_A].on_press) this->control.SetGamepad(Input::Gamepad::RB_A);
+    if (this->sys_js_button[this->js_btn_RB].pressed && this->sys_js_button[this->js_btn_B].on_press) this->control.SetGamepad(Input::Gamepad::RB_B);
+    if (this->sys_js_button[this->js_btn_RB].pressed && this->sys_js_button[this->js_btn_X].on_press) this->control.SetGamepad(Input::Gamepad::RB_X);
+    if (this->sys_js_button[this->js_btn_RB].pressed && this->sys_js_button[this->js_btn_Y].on_press) this->control.SetGamepad(Input::Gamepad::RB_Y);
+    if (this->sys_js_button[this->js_btn_RB].pressed && this->sys_js_button[this->js_btn_LStick].on_press) this->control.SetGamepad(Input::Gamepad::RB_LStick);
+    if (this->sys_js_button[this->js_btn_RB].pressed && this->sys_js_button[this->js_btn_RStick].on_press) this->control.SetGamepad(Input::Gamepad::RB_RStick);
+    if (this->sys_js_button[this->js_btn_RB].pressed && (dpad_y_event || rb_press) && dpad_y < 0) this->control.SetGamepad(Input::Gamepad::RB_DPadUp);
+    if (this->sys_js_button[this->js_btn_RB].pressed && (dpad_y_event || rb_press) && dpad_y > 0) this->control.SetGamepad(Input::Gamepad::RB_DPadDown);
+    if (this->sys_js_button[this->js_btn_RB].pressed && (dpad_x_event || rb_press) && dpad_x > 0) this->control.SetGamepad(Input::Gamepad::RB_DPadLeft);
+    if (this->sys_js_button[this->js_btn_RB].pressed && (dpad_x_event || rb_press) && dpad_x < 0) this->control.SetGamepad(Input::Gamepad::RB_DPadRight);
+    if (this->sys_js_button[this->js_btn_LB].pressed && this->sys_js_button[this->js_btn_RB].on_press) this->control.SetGamepad(Input::Gamepad::LB_RB);
+
+    this->dpad_x_last = dpad_x;
+    this->dpad_y_last = dpad_y;
+
+    if (this->robot_name == "go1" && !this->sys_js_axes_ready)
+    {
+        if (this->sys_js_axis_seen[0] && this->sys_js_axis_seen[1] && this->sys_js_axis_seen[3])
+        {
+            const int neutral = static_cast<int>(0.2f * this->sys_js_max_value);
+            this->sys_js_axes_ready = std::abs(this->sys_js_axis[0]) < neutral &&
+                std::abs(this->sys_js_axis[1]) < neutral &&
+                std::abs(this->sys_js_axis[3]) < neutral;
+            if (this->sys_js_axes_ready)
+            {
+                std::cout << LOGGER::INFO << "[Joystick] Stick axes centered; velocity input enabled" << std::endl;
+            }
+            else if (!this->sys_js_axes_warned)
+            {
+                std::cout << LOGGER::WARNING << "[Joystick] Sticks are not centered; velocity input disabled until they return to neutral" << std::endl;
+                this->sys_js_axes_warned = true;
+            }
+        }
+        if (!this->sys_js_axes_ready) return;
+    }
 
     float ly = -float(this->sys_js_axis[1]) / float(this->sys_js_max_value);
     float lx = -float(this->sys_js_axis[0]) / float(this->sys_js_max_value);
@@ -343,7 +465,21 @@ void RL_Sim::RunModel()
         this->obs.dof_pos = this->robot_state.motor_state.q;
         this->obs.dof_vel = this->robot_state.motor_state.dq;
 
+        // Read linear velocity from framelinvel sensor
+        // Sensor order after joint data (3*num_dofs): framequat(4) + gyro(3) + accel(3) + framepos(3) + framelinvel(3)
+        int lin_vel_offset = 3 * this->params.Get<int>("num_of_dofs") + 13;
+        this->obs.lin_vel = {
+            static_cast<float>(mj_data->sensordata[lin_vel_offset + 0]),
+            static_cast<float>(mj_data->sensordata[lin_vel_offset + 1]),
+            static_cast<float>(mj_data->sensordata[lin_vel_offset + 2])
+        };
+
         this->obs.actions = this->Forward();
+        if (this->robot_name == "go1" && this->config_name == "mob")
+        {
+            this->phase_cycle = std::fmod(this->phase_cycle +
+                this->params.Get<float>("dt") * this->params.Get<int>("decimation") * this->obs.behavior[3], 1.0f);
+        }
         this->ComputeOutput(this->obs.actions, this->output_dof_pos, this->output_dof_vel, this->output_dof_tau);
 
         if (!this->output_dof_pos.empty())
@@ -389,6 +525,10 @@ std::vector<float> RL_Sim::Forward()
     std::vector<float> actions;
     if (this->params.Get<std::vector<int>>("observations_history").size() != 0)
     {
+        if (this->robot_name == "go1" && this->config_name == "mob" && this->episode_length_buf == 1)
+        {
+            this->history_obs_buf.reset({0}, clamped_obs);
+        }
         this->history_obs_buf.insert(clamped_obs);
         this->history_obs = this->history_obs_buf.get_obs_vec(this->params.Get<std::vector<int>>("observations_history"));
         actions = this->model->forward({this->history_obs});

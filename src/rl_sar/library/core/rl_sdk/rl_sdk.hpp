@@ -142,7 +142,7 @@ struct Control
 
     void ClearInput()
     {
-        current_keyboard = last_keyboard;
+        current_keyboard = Input::Keyboard::None;
         current_gamepad = Input::Gamepad::None;
     }
 };
@@ -182,6 +182,7 @@ struct Observations
     std::vector<T> dof_pos;
     std::vector<T> dof_vel;
     std::vector<T> actions;
+    std::vector<T> behavior;
 };
 
 class RL
@@ -235,6 +236,7 @@ public:
     // history buffer
     ObservationBuffer history_obs_buf;
     std::vector<float> history_obs;
+    float phase_cycle = 0.0f;
 
     // others
     int motiontime = 0;

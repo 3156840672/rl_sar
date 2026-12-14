@@ -766,7 +766,7 @@ if(USE_MUJOCO)
 
     target_link_libraries(rl_sim_mujoco
         rl_sdk observation_buffer ${YAML_CPP_LIBRARIES}
-        Threads::Threads mujoco_prebuilt glfw
+        Threads::Threads "${MUJOCO_LIB_DIR}/${MUJOCO_LIB_NAME}" glfw
     )
 
     # macOS specific frameworks and libraries

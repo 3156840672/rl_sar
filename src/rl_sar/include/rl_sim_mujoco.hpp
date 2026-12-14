@@ -91,11 +91,28 @@ private:
 
     Button sys_js_button[20];
     int sys_js_axis[10] = {0};
+    bool sys_js_axis_seen[10] = {false};
     bool sys_js_active = false;
+    bool sys_js_axes_ready = false;
+    bool sys_js_axes_warned = false;
+    int dpad_x_last = 0;
+    int dpad_y_last = 0;
     float axis_deadzone = 0.05f;
     int sys_js_max_value = (1 << (16 - 1));
+
+    // joystick button mapping (set to match your gamepad)
+    int js_btn_A = 0;
+    int js_btn_B = 1;
+    int js_btn_X = 2;
+    int js_btn_Y = 3;
+    int js_btn_LB = 4;
+    int js_btn_RB = 5;       // default Xbox: 5, some gamepads: 7
+    int js_btn_LStick = 9;
+    int js_btn_RStick = 10;
+
     void SetupSysJoystick(const std::string& device, int bits);
     void GetSysJoystick();
+    tbb::concurrent_queue<Input::Keyboard> viewer_keys;
 
     // others
     std::string gazebo_model_name;

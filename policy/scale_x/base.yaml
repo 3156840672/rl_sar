@@ -1,0 +1,30 @@
+# Copyright (c) 2024-2025 Ziqi Fan
+# SPDX-License-Identifier: Apache-2.0
+#
+# Scale_X_v2 - Bipedal robot (12 DOF: 2 legs × 6 joints)
+# Training: mjlab velocity tracking (flat), RSL-RL PPO
+# Model:  logs/rsl_rl/scale_x_v2_velocity/2026-08-14_10-43-09/
+# Motor:  DM-J4340p, rated 9Nm / peak 27Nm, rated speed 36rpm (3.77 rad/s)
+
+scale_x:
+  dt: 0.005
+  decimation: 4
+  fixed_kp: [40.0, 40.0, 40.0, 40.0, 40.0, 40.0,
+             40.0, 40.0, 40.0, 40.0, 40.0, 40.0]
+  fixed_kd: [2.5, 2.5, 2.5, 2.5, 2.5, 2.5,
+             2.5, 2.5, 2.5, 2.5, 2.5, 2.5]
+  num_of_dofs: 12
+  wheel_indices: []
+  torque_limits: [27.0, 27.0, 27.0, 27.0, 27.0, 27.0,
+                  27.0, 27.0, 27.0, 27.0, 27.0, 27.0]
+  default_dof_pos: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  joint_names: ["right_hip_pitch_joint", "right_hip_roll_joint", "right_hip_yaw_joint",
+                "right_knee_pitch_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",
+                "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint",
+                "left_knee_pitch_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint"]
+  joint_controller_names: ["right_hip_pitch_controller", "right_hip_roll_controller", "right_hip_yaw_controller",
+                           "right_knee_pitch_controller", "right_ankle_pitch_controller", "right_ankle_roll_controller",
+                           "left_hip_pitch_controller", "left_hip_roll_controller", "left_hip_yaw_controller",
+                           "left_knee_pitch_controller", "left_ankle_pitch_controller", "left_ankle_roll_controller"]
+  joint_mapping: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
